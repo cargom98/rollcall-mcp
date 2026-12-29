@@ -16,6 +16,8 @@ from typing import Any, Callable, Iterator
 from . import admin_keys
 from .admin_keys import AdminKeys
 from . import validation as v
+from . import embeddings
+from .matching import quality_hints, rank, stale_days
 from .similarity import blast, blast_weights, overlaps, route
 from .validation import RollcallError
 
@@ -72,6 +74,32 @@ BEFORE UPDATE ON audit_log
 BEGIN
     SELECT RAISE(ABORT, 'audit_log is append-only');
 END;
+CREATE TABLE IF NOT EXISTS embedding_cache (
+    model TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    vector BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (model, content_hash)
+);
+CREATE TABLE IF NOT EXISTS route_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+    request TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('mine', 'not_mine', 'partial')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS route_feedback_agent ON route_feedback(agent_id, created_at);
+CREATE TABLE IF NOT EXISTS usage_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+    connector TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    count INTEGER NOT NULL CHECK (count > 0),
+    outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'error')),
+    error_kind TEXT,
+    reported_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_outcomes_agent ON usage_outcomes(agent_id, reported_at);
 CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
 BEFORE DELETE ON audit_log
 BEGIN
@@ -83,7 +111,19 @@ AGENT_COLUMNS = (
     "agent_id", "name", "purpose", "owner", "section", "connectors", "accounts",
     "routines", "data_classes", "can_send_external", "can_spend", "review_by",
     "status", "registered_at", "updated_at", "last_heartbeat",
+    "example_requests", "keywords", "does_not_handle",
 )
+
+# Additive migrations for databases created by earlier versions. Each step checks
+# the current schema first, so running it again changes nothing.
+ADDED_AGENT_COLUMNS = ("example_requests", "keywords", "does_not_handle")
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(agents)")}
+    for column in ADDED_AGENT_COLUMNS:
+        if column not in existing:
+            conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'")
 
 
 def database_path() -> Path:
@@ -110,7 +150,7 @@ def _encode(key: str, value: Any) -> Any:
 def _decode(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     for key in v.LIST_FIELDS:
-        result[key] = json.loads(result[key])
+        result[key] = json.loads(result[key]) if result.get(key) is not None else []
     for key in ("can_send_external", "can_spend"):
         result[key] = bool(result[key])
     return result
@@ -219,6 +259,13 @@ class Store(AdminKeys):
                                 raise
                             time.sleep(0.05)
                     conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        _migrate(conn)
+                        conn.execute("COMMIT")
+                    except BaseException:
+                        conn.execute("ROLLBACK")
+                        raise
                     self._secure_files()
                 finally:
                     conn.close()
@@ -294,7 +341,7 @@ class Store(AdminKeys):
             if row:
                 old = self._get(conn, aid)
                 record = self._apply(conn, old, data, "agent", "register_update")
-                return {"created": False, "agent": record}
+                return {"created": False, "agent": record, "quality_hints": quality_hints(record)}
 
             stamp = self.stamp()
             profile: dict[str, Any] = {
@@ -302,6 +349,9 @@ class Store(AdminKeys):
                 "accounts": [],
                 "routines": [],
                 "data_classes": [],
+                "example_requests": [],
+                "keywords": [],
+                "does_not_handle": [],
                 "can_send_external": False,
                 "can_spend": False,
                 "review_by": (self.now().date() + timedelta(days=90)).isoformat(),
@@ -325,7 +375,8 @@ class Store(AdminKeys):
                 conn, stamp, "agent", aid, "create",
                 {k: {"old": None, "new": record[k]} for k in AGENT_COLUMNS},
             )
-            return {"created": True, "agent": self._get(conn, aid)}
+            record = self._get(conn, aid)
+            return {"created": True, "agent": record, "quality_hints": quality_hints(record)}
 
     def update(self, aid: str, fields: dict[str, Any]) -> dict[str, Any]:
         aid = v.agent_id(aid)
@@ -333,7 +384,8 @@ class Store(AdminKeys):
         if not data:
             raise RollcallError("Provide at least one field to update.")
         with self.transaction(write=True) as conn:
-            return self._apply(conn, self._get(conn, aid), data, "agent", "update")
+            record = self._apply(conn, self._get(conn, aid), data, "agent", "update")
+            return {**record, "quality_hints": quality_hints(record)}
 
     def heartbeat(self, aid: str) -> dict[str, Any]:
         aid = v.agent_id(aid)
@@ -347,11 +399,25 @@ class Store(AdminKeys):
                 "last_heartbeat": record["last_heartbeat"],
             }
 
-    def report_usage(self, aid: str, connector: str, tool: str, count: int = 1) -> dict[str, Any]:
+    def report_usage(
+        self,
+        aid: str,
+        connector: str,
+        tool: str,
+        count: int = 1,
+        outcome: str | None = None,
+        error_kind: str | None = None,
+    ) -> dict[str, Any]:
         aid = v.agent_id(aid)
         connector = v.text(connector, "connector")
         tool = v.text(tool, "tool")
         count = v.integer(count, "count", 1, v.MAX_COUNT)
+        if outcome is not None:
+            outcome = v.choice(outcome, "outcome", ("ok", "error"))
+        if error_kind is not None:
+            error_kind = v.text(error_kind, "error_kind")
+            if outcome != "error":
+                raise RollcallError("error_kind: only allowed when outcome is error.")
         with self.transaction(write=True) as conn:
             self._get(conn, aid)
             stamp = self.stamp()
@@ -365,11 +431,28 @@ class Store(AdminKeys):
                 """,
                 (aid, connector, tool, count, stamp, stamp),
             )
+            if outcome is not None:
+                conn.execute(
+                    """
+                    INSERT INTO usage_outcomes(agent_id, connector, tool, count, outcome, error_kind, reported_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (aid, connector, tool, count, outcome, error_kind, stamp),
+                )
+                self._audit(
+                    conn, stamp, "agent", aid, "report_usage",
+                    {"connector": connector, "tool": tool, "count": count,
+                     "outcome": outcome, "error_kind": error_kind},
+                )
             row = conn.execute(
                 "SELECT * FROM usage WHERE agent_id = ? AND connector = ? AND tool = ?",
                 (aid, connector, tool),
             ).fetchone()
-            return dict(row)
+            result = dict(row)
+            if outcome is not None:
+                result["outcome"] = outcome
+                result["error_kind"] = error_kind
+            return result
 
     def set_status(self, aid: str, status: str, *, admin_digest: str | None = None) -> dict[str, Any]:
         aid = v.agent_id(aid)
@@ -390,6 +473,78 @@ class Store(AdminKeys):
         with self.transaction() as conn:
             return self._get(conn, aid)
 
+    def my_record(self, aid: str) -> dict[str, Any]:
+        record = self.get(aid)
+        return {**record, "quality_hints": quality_hints(record)}
+
+    def cached_embeddings(self, model: str, hashes: list[str]) -> dict[str, list[float]]:
+        found: dict[str, list[float]] = {}
+        if not hashes:
+            return found
+        with self.transaction() as conn:
+            for start in range(0, len(hashes), 500):
+                chunk = hashes[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"SELECT content_hash, vector FROM embedding_cache WHERE model = ? AND content_hash IN ({marks})",
+                    [model, *chunk],
+                ):
+                    found[row["content_hash"]] = embeddings.unpack(row["vector"])
+        return found
+
+    def save_embeddings(self, model: str, vectors: dict[str, list[float]]) -> None:
+        stamp = self.stamp()
+        with self.transaction(write=True) as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO embedding_cache(model, content_hash, vector, created_at) VALUES (?, ?, ?, ?)",
+                [(model, h, embeddings.pack(vec), stamp) for h, vec in vectors.items()],
+            )
+
+    def route_feedback(self, aid: str, request: str, outcome: str) -> dict[str, Any]:
+        aid = v.agent_id(aid)
+        request = v.text(request, "request")
+        outcome = v.choice(outcome, "outcome", ("mine", "not_mine", "partial"))
+        with self.transaction(write=True) as conn:
+            record = self._get(conn, aid)
+            stamp = self.stamp()
+            cursor = conn.execute(
+                "INSERT INTO route_feedback(agent_id, request, outcome, created_at) VALUES (?, ?, ?, ?)",
+                (aid, request, outcome, stamp),
+            )
+            self._audit(
+                conn, stamp, "agent", aid, "route_feedback",
+                {"request": request, "outcome": outcome},
+            )
+            return {
+                "feedback_id": cursor.lastrowid,
+                "agent_id": aid,
+                "name": record["name"],
+                "outcome": outcome,
+                "recorded_at": stamp,
+            }
+
+    def _feedback(self, conn) -> list[dict[str, Any]]:
+        return [
+            dict(r) for r in conn.execute(
+                "SELECT agent_id, request, outcome, created_at FROM route_feedback ORDER BY id"
+            )
+        ]
+
+    def _health(self, conn, days: int = 7) -> dict[str, dict[str, Any]]:
+        cutoff = (self.now() - timedelta(days=days)).isoformat(timespec="microseconds")
+        health: dict[str, dict[str, Any]] = {}
+        for row in conn.execute(
+            """
+            SELECT agent_id,
+                   SUM(CASE WHEN outcome = 'error' THEN count ELSE 0 END) AS errors,
+                   SUM(count) AS total
+            FROM usage_outcomes WHERE reported_at >= ? GROUP BY agent_id
+            """,
+            (cutoff,),
+        ):
+            health[row["agent_id"]] = {"errors": row["errors"], "total": row["total"]}
+        return health
+
     def detail(self, aid: str) -> dict[str, Any]:
         aid = v.agent_id(aid)
         with self.transaction() as conn:
@@ -408,6 +563,26 @@ class Store(AdminKeys):
                 audit.append(item)
             return {"agent": record, "usage": usage, "recent_audit": audit}
 
+    def summary(self, agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        everyone = self.list_agents() if agents is None else agents
+        by_status = {status: 0 for status in v.STATUSES}
+        by_section: dict[str, int] = {}
+        cutoff = self.now() - timedelta(days=stale_days())
+        stale = 0
+        for agent in everyone:
+            by_status[agent["status"]] = by_status.get(agent["status"], 0) + 1
+            by_section[agent["section"]] = by_section.get(agent["section"], 0) + 1
+            if agent["status"] != "retired" and datetime.fromisoformat(agent["last_heartbeat"]) < cutoff:
+                stale += 1
+        return {
+            "total": len(everyone),
+            "by_status": by_status,
+            "by_section": dict(sorted(by_section.items(), key=lambda kv: kv[0].casefold())),
+            "stale_count": stale,
+            "stale_days": stale_days(),
+            "pending_approvals": by_status.get("pending", 0),
+        }
+
     def list_agents(self, status: str | None = None, section: str | None = None) -> list[dict[str, Any]]:
         clauses = []
         params: list[str] = []
@@ -424,9 +599,16 @@ class Store(AdminKeys):
             )
             return [_decode(r) for r in rows]
 
-    def who_handles(self, request: str) -> dict[str, Any]:
+    def who_handles(self, request: str, mode: str = "auto") -> dict[str, Any]:
         request = v.text(request, "request")
-        return {"matches": route(self.list_agents(status="active"), request)}
+        with self.transaction() as conn:
+            agents = self._all(conn)
+            feedback = self._feedback(conn)
+            health = self._health(conn)
+        return rank(
+            agents, request, store=self, feedback=feedback, health=health,
+            now=self.now(), mode=mode,
+        )
 
     def find_overlaps(self, threshold: float = 0.5) -> dict[str, Any]:
         if (
@@ -438,8 +620,39 @@ class Store(AdminKeys):
         return {
             "threshold": float(threshold),
             "formula": "0.7 * purpose TF-IDF cosine + 0.3 * Jaccard of connectors and accounts",
-            "overlaps": overlaps(self.list_agents(), float(threshold)),
+            "overlaps": self._explain_overlaps(overlaps(self.list_agents(), float(threshold))),
         }
+
+    def _explain_overlaps(self, pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        from .similarity import tokenize
+
+        records = {a["agent_id"]: a for a in self.list_agents()}
+        for pair in pairs:
+            a = records[pair["agent_a"]["agent_id"]]
+            b = records[pair["agent_b"]["agent_id"]]
+            pair["shared_terms"] = sorted(
+                set(tokenize(a["purpose"] + " " + a["name"]))
+                & set(tokenize(b["purpose"] + " " + b["name"]))
+            )
+            p = pair["purpose_similarity"]
+            c = pair["access_jaccard"]
+            names = f'{a["name"]} and {b["name"]}'
+            if p >= 0.6 and c >= 0.5:
+                recommendation = "merge"
+                why = f"{names} describe nearly the same job and share most of their connectors and accounts."
+            elif p >= 0.35 or c >= 0.5:
+                recommendation = "split responsibilities"
+                why = (
+                    f"{names} overlap on "
+                    + ("purpose" if p >= 0.35 else "access")
+                    + " but not both; give each a distinct scope in its purpose and does_not_handle."
+                )
+            else:
+                recommendation = "fine"
+                why = f"{names} share little purpose or access; no change needed."
+            pair["recommendation"] = recommendation
+            pair["why"] = why
+        return pairs
 
     def access_vs_use(self, days: int = 30) -> dict[str, Any]:
         days = v.integer(days, "days", 1, v.MAX_DAYS)
@@ -468,6 +681,13 @@ class Store(AdminKeys):
             undeclared = sorted(used[k] for k in used.keys() - declared.keys())
             flags = [{"type": "unused_declared_connector", "connector": c} for c in unused]
             flags += [{"type": "undeclared_connector_usage", "connector": c} for c in undeclared]
+            actions = [
+                f"Remove connector {c} from bot {agent['name']} (declared, no use in {days} days)"
+                for c in unused
+            ] + [
+                f"Declare connector {c} on bot {agent['name']} (used but undeclared)"
+                for c in undeclared
+            ]
             results.append({
                 "agent_id": agent["agent_id"],
                 "name": agent["name"],
@@ -475,11 +695,13 @@ class Store(AdminKeys):
                 "unused_declared_connectors": unused,
                 "undeclared_connector_usage": undeclared,
                 "flags": flags,
+                "actions": actions,
             })
         return {
             "days": days,
             "since": cutoff,
             "flagged_agents": sum(bool(r["flags"]) for r in results),
+            "actions": [action for r in results for action in r["actions"]],
             "agents": results,
         }
 
@@ -506,11 +728,18 @@ class Store(AdminKeys):
                     "last_heartbeat": agent["last_heartbeat"],
                     "review_by": agent["review_by"],
                     "reasons": reasons,
+                    "suggested_action": _stale_action(agent, reasons),
                 })
         return {"days": days, "agents": results}
 
     def blast_radius(self) -> dict[str, Any]:
-        agents = [blast(a) for a in self.list_agents() if a["status"] in ("pending", "active")]
+        agents = []
+        for record in self.list_agents():
+            if record["status"] not in ("pending", "active"):
+                continue
+            item = blast(record)
+            item["factors"] = _blast_factors(record, item)
+            agents.append(item)
         agents.sort(key=lambda a: (-a["score"], a["agent_id"]))
         return {"weights": blast_weights(), "agents": agents}
 
@@ -518,9 +747,99 @@ class Store(AdminKeys):
         v.choice(format, "format", ("md", "json"))
         agents = self.list_agents()
         generated = self.stamp()
+        summary = self.summary(agents)
         if format == "json":
-            return json.dumps({"generated_at": generated, "agents": agents}, ensure_ascii=False, indent=2)
-        return markdown(agents, generated)
+            return json.dumps(
+                {"summary": summary, "generated_at": generated, "agents": agents},
+                ensure_ascii=False, indent=2,
+            )
+        return markdown(agents, generated, summary)
+
+    def routing_misses(self, days: int = 30) -> dict[str, Any]:
+        days = v.integer(days, "days", 1, v.MAX_DAYS)
+        cutoff = (self.now() - timedelta(days=days)).isoformat(timespec="microseconds")
+        with self.transaction() as conn:
+            rows = [dict(r) for r in conn.execute(
+                """
+                SELECT f.agent_id, a.name, f.request, f.outcome, f.created_at
+                FROM route_feedback f JOIN agents a ON a.agent_id = f.agent_id
+                WHERE f.created_at >= ? ORDER BY f.id
+                """,
+                (cutoff,),
+            )]
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row["outcome"] != "not_mine":
+                continue
+            item = grouped.setdefault(row["agent_id"], {
+                "agent_id": row["agent_id"], "name": row["name"], "not_mine_count": 0, "requests": [],
+            })
+            item["not_mine_count"] += 1
+            item["requests"].append({"request": row["request"], "reported_at": row["created_at"]})
+        bots = sorted(grouped.values(), key=lambda b: (-b["not_mine_count"], b["name"].casefold()))
+        for bot in bots:
+            bot["hint"] = (
+                f"{bot['name']} was routed {bot['not_mine_count']} request(s) it said were not its own. "
+                "Review its purpose, keywords, and example_requests, and add these requests to does_not_handle "
+                "or to the bot that actually handles them."
+            )
+        outcomes = {"mine": 0, "not_mine": 0, "partial": 0}
+        for row in rows:
+            outcomes[row["outcome"]] += 1
+        return {"days": days, "since": cutoff, "feedback_counts": outcomes, "bots": bots}
+
+    def connector_health(self, days: int = 7) -> dict[str, Any]:
+        days = v.integer(days, "days", 1, v.MAX_DAYS)
+        cutoff = (self.now() - timedelta(days=days)).isoformat(timespec="microseconds")
+        with self.transaction() as conn:
+            rows = [dict(r) for r in conn.execute(
+                """
+                SELECT u.agent_id, a.name, u.connector, u.outcome, u.error_kind, u.count
+                FROM usage_outcomes u JOIN agents a ON a.agent_id = u.agent_id
+                WHERE u.reported_at >= ? ORDER BY u.connector, a.name
+                """,
+                (cutoff,),
+            )]
+        connectors: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            key = row["connector"].casefold()
+            item = connectors.setdefault(key, {
+                "connector": row["connector"], "ok": 0, "errors": 0,
+                "error_kinds": {}, "bots": {},
+            })
+            field = "errors" if row["outcome"] == "error" else "ok"
+            item[field] += row["count"]
+            if row["outcome"] == "error" and row["error_kind"]:
+                item["error_kinds"][row["error_kind"]] = item["error_kinds"].get(row["error_kind"], 0) + row["count"]
+            bot = item["bots"].setdefault(row["agent_id"], {
+                "agent_id": row["agent_id"], "name": row["name"], "ok": 0, "errors": 0,
+            })
+            bot[field] += row["count"]
+        result = []
+        for item in sorted(connectors.values(), key=lambda c: (-c["errors"], c["connector"].casefold())):
+            bots = sorted(item["bots"].values(), key=lambda b: b["name"].casefold())
+            affected = [b for b in bots if b["errors"]]
+            total = item["ok"] + item["errors"]
+            status = "healthy"
+            if item["errors"] and item["errors"] / total > 0.5:
+                status = "failing"
+            elif item["errors"]:
+                status = "degraded"
+            result.append({
+                "connector": item["connector"],
+                "ok": item["ok"],
+                "errors": item["errors"],
+                "status": status,
+                "error_kinds": dict(sorted(item["error_kinds"].items())),
+                "affected_bots": affected,
+                "bots": bots,
+            })
+        return {
+            "days": days,
+            "since": cutoff,
+            "note": "Only usage reported with an outcome is counted. Reports without outcome are not classified.",
+            "connectors": result,
+        }
 
 
 def _cell(value: Any) -> str:
@@ -538,7 +857,42 @@ def _cell(value: Any) -> str:
     return " ".join(text.splitlines())
 
 
-def markdown(agents: list[dict[str, Any]], generated: str) -> str:
+def _stale_action(agent: dict[str, Any], reasons: list[str]) -> str:
+    name = agent["name"]
+    if agent["status"] == "pending":
+        return f"Approve or reject {name}; it is still waiting for owner approval."
+    if "stale_heartbeat" in reasons and "review_overdue" in reasons:
+        return f"Ask {name} to check in; if it is no longer used, retire it. Its review date has also passed, so review its access."
+    if "stale_heartbeat" in reasons:
+        return f"Ask {name} to send a heartbeat; if it is no longer used, retire it."
+    return f"Review {name}'s access and purpose, then set a new review_by date."
+
+
+def _blast_factors(record: dict[str, Any], item: dict[str, Any]) -> list[dict[str, Any]]:
+    breakdown = item["breakdown"]
+    classes = ", ".join(sorted(record["data_classes"])) or "none"
+    connectors = sorted({c.strip() for c in record["connectors"]})
+    return [
+        {"factor": "data_classes", "points": breakdown["data"], "detail": f"Data classes: {classes}."},
+        {
+            "factor": "can_send_external",
+            "points": breakdown["can_send_external"],
+            "detail": "Can send to people outside." if record["can_send_external"] else "Does not send externally.",
+        },
+        {
+            "factor": "can_spend",
+            "points": breakdown["can_spend"],
+            "detail": "Can spend money." if record["can_spend"] else "Does not spend money.",
+        },
+        {
+            "factor": "connectors",
+            "points": breakdown["connectors"],
+            "detail": f"{len(connectors)} declared connector(s).",
+        },
+    ]
+
+
+def markdown(agents: list[dict[str, Any]], generated: str, summary: dict[str, Any] | None = None) -> str:
     columns = [
         ("agent_id", "Agent ID"), ("name", "Name"), ("section", "Section"),
         ("owner", "Owner"), ("status", "Status"), ("purpose", "Purpose"),
@@ -552,6 +906,19 @@ def markdown(agents: list[dict[str, Any]], generated: str) -> str:
         "",
         f"Generated: {generated}",
         "",
+    ]
+    if summary is not None:
+        lines += [
+            "## Summary",
+            "",
+            f"- Total agents: {summary['total']}",
+            "- By status: " + ", ".join(f"{k}: {n}" for k, n in summary["by_status"].items()),
+            "- By section: " + (", ".join(f"{_cell(k)}: {n}" for k, n in summary["by_section"].items()) or "none"),
+            f"- Stale (no heartbeat in {summary['stale_days']} days, not retired): {summary['stale_count']}",
+            f"- Pending approvals: {summary['pending_approvals']}",
+            "",
+        ]
+    lines += [
         "| " + " | ".join(title for _, title in columns) + " |",
         "| " + " | ".join("---" for _ in columns) + " |",
     ]

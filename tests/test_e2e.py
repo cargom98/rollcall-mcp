@@ -11,11 +11,12 @@ from rollcall.storage import Store
 
 AGENT_TOOLS = {
     "register_agent", "update_agent", "heartbeat", "report_usage",
-    "who_handles", "get_my_record",
+    "who_handles", "get_my_record", "route_feedback",
 }
 ADMIN_TOOLS = {
     "list_agents", "get_agent", "approve_agent", "reject_agent", "retire_agent",
     "find_overlaps", "access_vs_use", "stale_agents", "blast_radius", "export_inventory",
+    "routing_misses", "connector_health",
 }
 
 
@@ -129,7 +130,7 @@ def test_stdio_end_to_end(db_path, tmp_path):
 
                 routed = payload(await agent.call_tool("who_handles", {"request": "Check swimming pool temperature"}))
                 assert routed["matches"][0]["agent_id"] == "pool"
-                assert all(set(m) == {"agent_id", "name", "purpose", "score"} for m in routed["matches"])
+                assert all({"agent_id", "name", "purpose", "score"} <= set(m) for m in routed["matches"])
 
                 payload(await agent.call_tool("report_usage", {
                     "agent_id": "hotel-one", "connector": "marriott", "tool": "search_hotels", "count": 2,

@@ -2,7 +2,7 @@
 
 rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, registers its purpose and the access it says it has, and keeps that record current. The owner approves new bots and reviews the fleet. Every connection starts a separate process; all processes share one SQLite database.
 
-Version 0.2.0. Runs on Linux with Python 3.11 or later.
+Version 0.3.0. Runs on Linux with Python 3.11 or later.
 
 ## Install
 
@@ -72,7 +72,7 @@ Create keys from the owner's shell:
     /workspace/rollcall/venv/bin/rollcall admin-key list
     /workspace/rollcall/venv/bin/rollcall admin-key revoke --label inventory-reader
 
-- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, and export_inventory.
+- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, and connector_health.
 - **manage**: exposes all read tools plus approve_agent, reject_agent, and retire_agent.
 
 The create command prints the new key once, to stdout. Copy it directly into the connector's private configuration. The database stores only its SHA-256 hash, along with the label, scope, creation time, last-used time, and revocation time. A lost key cannot be recovered; revoke it and create another. Listing keys shows labels, scopes, and timestamps only.
@@ -90,6 +90,7 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall approve <agent_id>
     /workspace/rollcall/venv/bin/rollcall export --format md
     /workspace/rollcall/venv/bin/rollcall export --format json
+    /workspace/rollcall/venv/bin/rollcall eval
 
 Exports go to stdout. They contain the full inventory, so save them only to a private location, for example with umask 077.
 
@@ -99,12 +100,13 @@ Exports go to stdout. They contain the full inventory, so save them only to a pr
 
 | Tool | Description |
 | --- | --- |
-| register_agent(agent_id, name, purpose, owner, section, ...) | Creates a pending record. Optional fields: connectors, accounts, routines, data_classes, can_send_external, can_spend, review_by. Re-registering an existing ID updates only the supplied fields and keeps the current status. Omitted optional fields retain their stored values. |
-| update_agent(agent_id, fields...) | Partially updates the profile. Supplied lists replace the previous lists; pass an empty list to clear one. Bots cannot change status or timestamps controlled by the server. |
+| register_agent(agent_id, name, purpose, owner, section, ...) | Creates a pending record. Optional fields: connectors, accounts, routines, data_classes, can_send_external, can_spend, review_by, example_requests, keywords, does_not_handle. The response adds quality_hints. Re-registering an existing ID updates only the supplied fields and keeps the current status. Omitted optional fields retain their stored values. |
+| update_agent(agent_id, fields...) | Partially updates the profile, including example_requests, keywords, and does_not_handle. The response adds quality_hints. Supplied lists replace the previous lists; pass an empty list to clear one. Bots cannot change status or timestamps controlled by the server. |
 | heartbeat(agent_id) | Updates last_heartbeat and returns the current status. |
-| report_usage(agent_id, connector, tool, count=1) | Adds to the usage count for a connector and tool. Send names only, never arguments or results. |
-| who_handles(request) | Returns up to three active bots ranked by TF-IDF cosine similarity across name, purpose, and section. Each result contains only agent_id, name, purpose, and score. Bots with no matching terms are omitted. |
-| get_my_record(agent_id) | Returns the record for the supplied ID. |
+| report_usage(agent_id, connector, tool, count=1, outcome?, error_kind?) | Adds to the usage count for a connector and tool. Send names only, never arguments or results. Optional outcome is ok or error; error_kind is a short label (at most 120 characters) and is only allowed with outcome error. Reports that include an outcome are kept individually for health checks. |
+| who_handles(request) | Returns verdict (match, weak_match, or no_match), matching (hybrid or lexical), up to three active bots, and a top-level next_step. Each match has agent_id, name, purpose, score, confidence (strong or weak), matched_terms, reason, next_step, and warnings. It never returns connectors, accounts, or other access. For no_match, next_step is "No registered bot handles this. Ask Carlos before creating a new bot." |
+| route_feedback(agent_id, request, outcome) | Records whether a routed request was mine, not_mine, or partial for that bot. Stored and audited; later similar requests boost or penalize that bot. |
+| get_my_record(agent_id) | Returns the record for the supplied ID, plus quality_hints. |
 
 The client should send only the fields it intends to set. Null values are rejected.
 
@@ -112,16 +114,18 @@ The client should send only the fields it intends to set. Null values are reject
 
 | Tool | Description |
 | --- | --- |
-| list_agents(status?, section?) | Lists agents, optionally filtered by status and section. Sections match case-insensitively. |
+| list_agents(status?, section?) | Starts with summary counts for the whole inventory (by status, by section, stale count, pending approvals), then lists agents, optionally filtered by status and section. Sections match case-insensitively. |
 | get_agent(agent_id) | Returns one agent, all of its aggregated usage, and its 100 most recent audit entries. |
 | approve_agent(agent_id) | Sets status to active. Also restores a rejected or retired agent. |
 | reject_agent(agent_id) | Sets status to rejected. |
 | retire_agent(agent_id) | Sets status to retired. Retains the record; does not revoke the bot's actual access. |
-| find_overlaps(threshold=0.5) | Compares active and pending agents. Returns pairs whose score is at least the threshold and greater than zero. |
-| access_vs_use(days=30) | For active and pending agents, flags declared connectors with no reported usage in the window and connectors used in the window but not declared. |
-| stale_agents(days=14) | Returns non-retired agents whose last heartbeat is more than days old or whose review date is before today (UTC). |
-| blast_radius() | Scores active and pending agents, highest first, and returns the weights. |
-| export_inventory(format='json') | Exports all agents as md or json. The result contains format and content. |
+| find_overlaps(threshold=0.5) | Compares active and pending agents. Returns pairs whose score is at least the threshold and greater than zero, each with shared_terms, shared connectors and accounts, and a recommendation (merge, split responsibilities, or fine) with a one-sentence why. |
+| access_vs_use(days=30) | For active and pending agents, flags declared connectors with no reported usage in the window and connectors used in the window but not declared. Adds concrete actions, such as "Remove connector X from bot Y (declared, no use in 30 days)" and "Declare connector Z on bot Y (used but undeclared)". |
+| stale_agents(days=14) | Returns non-retired agents whose last heartbeat is more than days old or whose review date is before today (UTC), each with a suggested_action. |
+| blast_radius() | Scores active and pending agents, highest first, and returns the weights. Each bot includes a factors list (data classes, external sending, spending, connectors) whose points add up to its score. |
+| export_inventory(format='json') | Exports all agents as md or json. The result contains summary, format, and content, and the content itself starts with the summary counts. |
+| routing_misses(days=30) | Lists not_mine routing feedback grouped by bot, with the requests and a hint to fix that bot's purpose, keywords, or examples. |
+| connector_health(days=7) | For usage reported with an outcome, shows ok and error counts, error kinds, a status (healthy, degraded, failing), and the bots affected by each connector. |
 
 The admin connector exposes only the admin tools permitted by its key. A read key cannot call approve_agent, reject_agent, or retire_agent, even if the client requests one of those tools directly.
 
@@ -131,8 +135,71 @@ The admin connector exposes only the admin tools permitted by its key. A read ke
 - **admin_keys**: stores label, scope, key_hash, created_at, last_used_at, and revoked_at. Existing databases gain this table automatically.
 - **audit_log**: records creation, profile changes, heartbeats, and status changes with a timestamp, actor role (agent or admin), and old and new values. CLI approvals are recorded as admin. It also records creation and revocation of admin keys, and each admin tool call before execution, with the key label, tool name, and whether the call was allowed. An allowed entry records authorization; the tool can still fail on invalid input or a missing agent. Audit entries never contain admin keys or their hashes. SQLite triggers prevent updates and deletes through normal SQL.
 - **usage**: aggregates count, first_used, and last_used per agent, connector, and tool.
+- **usage_outcomes**: one row per usage report that included an outcome, with outcome ok or error and an optional error_kind.
+- **route_feedback**: routing feedback with agent_id, request, outcome, and time.
+- **embedding_cache**: cached embedding vectors keyed by model and content hash.
+
+Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional.
 
 Allowed data classes: public, personal, family, financial, health, business_confidential, credentials_access. Timestamps and review dates use UTC.
+
+## Routing fields and quality hints
+
+Three optional profile fields improve routing. All are lists of strings, screened for secrets like the other fields, and default to empty for records created by earlier versions.
+
+| Field | Limit | Use |
+| --- | --- | --- |
+| example_requests | 10 items, 300 characters each | Real asks this bot handles, written the way the owner asks. |
+| keywords | 30 items, 60 characters each | Product, platform, or account names, such as Buffer or argpin. |
+| does_not_handle | 10 items, 300 characters each | Requests this bot does not own. A hit halves the bot's score, drops it unless it still reaches the strong threshold, and is named in the reason. |
+
+register_agent, update_agent, and get_my_record return quality_hints. Hints are warnings, never errors: the purpose has fewer than 8 meaningful words, the purpose is generic (most of its words are filler such as "helps", "stuff", or "tasks"), example_requests is empty, or keywords is empty.
+
+## Routing scores
+
+Only active bots are ranked. Pending, rejected, and retired bots are never returned.
+
+**Lexical score.** BM25 over each bot's document: its name and keywords (counted three times), purpose, section, and example_requests. The raw BM25 score is divided by the BM25 score of the request against itself and capped at 1.
+
+**Semantic score (hybrid only).** Local embeddings from fastembed (ONNX, CPU) with BAAI/bge-small-en-v1.5. Each bot has a document embedding (name, purpose, keywords, example_requests, section) and one embedding per example request. The semantic similarity is the average of the document cosine and the best example cosine; a bot without examples uses the document cosine. It is scaled linearly from 0 at cosine 0.58 to 1 at cosine 0.85.
+
+**Blend.** hybrid score = 0.20 × lexical + 0.80 × semantic. On the evaluation set, ranking by this blend beat reciprocal rank fusion of the lexical and semantic rankings (top-1 90.0% to 93.3% for RRF, depending on the semantic variant). Using only the best example cosine, as opposed to averaging it with the document cosine, reached 93.3% top-1; the document cosine pulls unrelated requests down, which helps no-match detection. Without embeddings the score is the lexical score alone.
+
+**Adjustments, in order.**
+- Exact hit: if the request contains the bot's name, a distinctive part of its name, or one of its keywords as a phrase, add 0.30 when that phrase has a capital letter, digit, hyphen, or @ (LinkedIn, Buffer, argpin), otherwise add 0.05 (plain words such as "website").
+- Routing feedback: for each earlier feedback entry for this bot whose request is similar to the current one (token Jaccard or scaled embedding similarity of at least 0.5), add 0.06 for mine, add 0.02 for partial, and subtract 0.12 for not_mine. The total adjustment is capped at ±0.15.
+- does_not_handle hit: multiply by 0.5.
+- Stale: no heartbeat for 14 days (ROLLCALL_STALE_DAYS) subtracts 0.03 and adds a warning.
+- Unhealthy: more than half of the bot's usage reports with an outcome in the last 7 days are errors, with at least 2 reports, subtracts 0.03 and adds a warning.
+
+After these adjustments the raw score is divided by 1.30 (1 plus the exact-hit bonus) and capped to 0..1. Without this, exact hits would sit at 1.0 and later penalties would not show in the reported score. The thresholds below are the earlier calibrated values divided by 1.30, so ranking and verdicts are unchanged.
+
+**Thresholds.**
+
+| Mode | Weak (listed) | Strong |
+| --- | --- | --- |
+| hybrid | 0.154 | 0.346 |
+| lexical | 0.092 | 0.231 |
+
+A bot is listed only if it shares a word, has an exact hit, or has a semantic similarity above the floor, and its score reaches the weak threshold. verdict is match when the best listed bot is strong, weak_match when it is weak, and no_match when nothing is listed. Scores are reported rounded to four decimals.
+
+**Embeddings storage and fallback.** The model cache is ROLLCALL_MODEL_DIR, default /workspace/rollcall-data/models (about 65 MB). Embeddings of bot documents, examples, requests, and feedback requests are cached in the embedding_cache table, keyed by model and SHA-256 of the text. If fastembed or the model is unavailable, who_handles uses lexical matching and returns matching: "lexical" with a matching_note. Set ROLLCALL_EMBEDDINGS=off to force lexical matching. When the model is already cached, rollcall loads it without network access.
+
+## Evaluation
+
+evals/routing.yaml holds 16 fixture bots modeled on the GM bots and 34 requests: 30 with an expected bot (including 7 that name a product or bot and 5 meaning-only paraphrases) and 4 that no bot handles. rollcall eval builds them in a temporary database, never the live one, and reports top-1 accuracy, top-3 accuracy, and no-match precision and recall for the 0.2.0 TF-IDF router, 0.3.0 lexical, and 0.3.0 hybrid. Use --verbose to list misses and --file to point at another set.
+
+    /workspace/rollcall/venv/bin/rollcall eval --verbose
+
+Results measured for 0.3.0:
+
+| Mode | Top-1 | Top-3 | No-match precision | No-match recall |
+| --- | --- | --- | --- | --- |
+| 0.2.0 lexical (TF-IDF) | 70.0% | 90.0% | 66.7% | 100.0% |
+| 0.3.0 lexical | 86.7% | 93.3% | 100.0% | 75.0% |
+| 0.3.0 hybrid | 96.7% | 100.0% | 100.0% | 100.0% |
+
+Top-1 and top-3 are measured over the 30 requests with an expected bot; a request answered with no_match counts as a miss. No-match precision is the share of no_match verdicts that were correct. The 0.2.0 router had no verdict, so an empty match list counts as its no_match. The hybrid regression test fails if hybrid top-1 falls below 0.933.
 
 ## Scoring
 
@@ -162,7 +229,8 @@ Data points are capped at 30 and connector points at 30. Scores 0–29 are low, 
 | owner, account label | 120 characters |
 | section | 60 characters |
 | connector, tool, routine schedule | 100, 100, and 120 characters respectively |
-| lists | 50 items each; data_classes at most 7 |
+| lists | 50 items each; data_classes at most 7; example_requests and does_not_handle at most 10; keywords at most 30 |
+| error_kind | 120 characters |
 | review_by | 10 characters, YYYY-MM-DD |
 | who_handles request | 1,000 characters |
 | usage count | 1–1,000,000 per report |

@@ -35,6 +35,9 @@ def parser() -> argparse.ArgumentParser:
     create.add_argument("--label", required=True)
     create.add_argument("--scope", choices=("read", "manage"), required=True)
     key_sub.add_parser("list", help="List key labels, scopes, and dates.")
+    evaluation = sub.add_parser("eval", help="Score routing on the fixture evaluation set (temporary database).")
+    evaluation.add_argument("--file", help="Path to routing.yaml (default: evals/routing.yaml in the source tree).")
+    evaluation.add_argument("--verbose", action="store_true", help="List misses for each mode.")
     revoke = key_sub.add_parser("revoke", help="Revoke a key by label.")
     revoke.add_argument("--label", required=True)
     return p
@@ -47,6 +50,11 @@ def main(argv: list[str] | None = None) -> int:
 
     os.umask(0o077)
     try:
+        if args.command == "eval":
+            from .evaluation import evaluate, format_results
+
+            print(format_results(evaluate(args.file), verbose=args.verbose))
+            return 0
         store = Store()
         if args.command == "serve":
             from .server import create_server, protect_logging

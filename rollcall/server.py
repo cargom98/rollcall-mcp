@@ -143,6 +143,9 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
             can_send_external: bool | None = None,
             can_spend: bool | None = None,
             review_by: str | None = None,
+            example_requests: list[str] | None = None,
+            keywords: list[str] | None = None,
+            does_not_handle: list[str] | None = None,
         ) -> dict[str, Any]:
             """Register a bot as pending owner approval. Re-registering updates supplied fields and keeps status. Use account labels only, never credentials."""
             fields = dict(
@@ -150,6 +153,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
                 connectors=connectors, accounts=accounts, routines=routines,
                 data_classes=data_classes, can_send_external=can_send_external,
                 can_spend=can_spend, review_by=review_by,
+                example_requests=example_requests, keywords=keywords, does_not_handle=does_not_handle,
             )
             return db.register(agent_id, _supplied(fields))
 
@@ -167,6 +171,9 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
             can_send_external: bool | None = None,
             can_spend: bool | None = None,
             review_by: str | None = None,
+            example_requests: list[str] | None = None,
+            keywords: list[str] | None = None,
+            does_not_handle: list[str] | None = None,
         ) -> dict[str, Any]:
             """Partially update a registered bot. Supplied lists replace existing lists. Status can only be changed by the owner."""
             fields = dict(
@@ -174,6 +181,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
                 connectors=connectors, accounts=accounts, routines=routines,
                 data_classes=data_classes, can_send_external=can_send_external,
                 can_spend=can_spend, review_by=review_by,
+                example_requests=example_requests, keywords=keywords, does_not_handle=does_not_handle,
             )
             return db.update(agent_id, _supplied(fields))
 
@@ -183,25 +191,42 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
             return db.heartbeat(agent_id)
 
         @tool
-        def report_usage(agent_id: str, connector: str, tool: str, count: int = 1) -> dict[str, Any]:
-            """Add connector and tool usage counts. Do not include tool arguments or results."""
-            return db.report_usage(agent_id, connector, tool, count)
+        def report_usage(
+            agent_id: str,
+            connector: str,
+            tool: str,
+            count: int = 1,
+            outcome: Literal["ok", "error"] | None = None,
+            error_kind: str | None = None,
+        ) -> dict[str, Any]:
+            """Add connector and tool usage counts. Optionally report outcome (ok or error) and a short error_kind label. Do not include tool arguments, results, or raw error text."""
+            return db.report_usage(agent_id, connector, tool, count, outcome, error_kind)
 
         @tool
         def who_handles(request: str) -> dict[str, Any]:
-            """Find up to three active bots matching a request. Check this before creating a new bot."""
+            """Find up to three active bots matching a request, with verdict, confidence, matched terms, reasons, warnings, and next step. Check this before creating a new bot."""
             return db.who_handles(request)
 
         @tool
+        def route_feedback(
+            agent_id: str, request: str, outcome: Literal["mine", "not_mine", "partial"]
+        ) -> dict[str, Any]:
+            """Report whether a routed request belonged to this bot: mine, not_mine, or partial. Used to improve later routing."""
+            return db.route_feedback(agent_id, request, outcome)
+
+        @tool
         def get_my_record(agent_id: str) -> dict[str, Any]:
-            """Read the inventory record for the given bot ID."""
-            return db.get(agent_id)
+            """Read the inventory record for the given bot ID, with quality hints for improving routing."""
+            return db.my_record(agent_id)
 
     else:
         @tool
         def list_agents(status: Status | None = None, section: str | None = None) -> dict[str, Any]:
-            """List the full inventory, optionally filtered by status and section."""
-            return {"agents": db.list_agents(status=status, section=section)}
+            """List the full inventory, optionally filtered by status and section. Starts with summary counts for the whole inventory."""
+            return {
+                "summary": db.summary(),
+                "agents": db.list_agents(status=status, section=section),
+            }
 
         @tool
         def get_agent(agent_id: str) -> dict[str, Any]:
@@ -245,8 +270,18 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
 
         @tool
         def export_inventory(format: Literal["md", "json"] = "json") -> dict[str, Any]:
-            """Export the full inventory as Markdown or JSON."""
-            return {"format": format, "content": db.export(format)}
+            """Export the full inventory as Markdown or JSON, with summary counts first."""
+            return {"summary": db.summary(), "format": format, "content": db.export(format)}
+
+        @tool
+        def routing_misses(days: int = 30) -> dict[str, Any]:
+            """List not_mine routing feedback grouped by bot, with a hint to fix each bot's purpose or examples."""
+            return db.routing_misses(days)
+
+        @tool
+        def connector_health(days: int = 7) -> dict[str, Any]:
+            """Show ok and error counts per connector from usage reported with an outcome, and which bots are affected."""
+            return db.connector_health(days)
 
     return server
 
@@ -256,7 +291,10 @@ def _limit_schema(schema: dict[str, Any], limit: int, key: str) -> None:
         schema["maxLength"] = limit
         schema["minLength"] = 1
     elif schema.get("type") == "array":
-        schema["maxItems"] = v.MAX_DATA_CLASSES if key == "data_classes" else v.MAX_ITEMS
+        if key in v.ROUTING_LIMITS:
+            schema["maxItems"] = v.ROUTING_LIMITS[key]
+        else:
+            schema["maxItems"] = v.MAX_DATA_CLASSES if key == "data_classes" else v.MAX_ITEMS
         if limit and schema.get("items", {}).get("type") == "string":
             schema["items"]["maxLength"] = limit
     elif schema.get("type") == "integer":

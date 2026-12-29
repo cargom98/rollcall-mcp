@@ -1,0 +1,248 @@
+# Routing evaluation set for rollcall.
+# Fixture bots mirror Carlos's GM bots with plausible purposes, examples, and keywords.
+# expected is a fixture name, or null when no registered bot should handle the request.
+# kind: direct (shares words), paraphrase (meaning only), exact (names a product or bot), none.
+
+fixtures:
+  - name: "GM · X"
+    section: GM
+    purpose: "Reports gomezmera.io blog posts and timely cloud, security, DevOps, AI agent, and MCP news for Carlos's X account @cargom98. Drafts X posts and replies for his review."
+    keywords: ["X", "Twitter", "tweets", "@cargom98"]
+    example_requests:
+      - "Draft a tweet announcing the new blog post"
+      - "Find X threads about MCP security to reply to"
+      - "Write a reply to a post on X about cloud outages"
+    does_not_handle: ["LinkedIn posts", "Facebook posts"]
+
+  - name: "GM · Facebook"
+    section: GM
+    purpose: "Reports gomezmera.io blog posts and timely cloud, security, DevOps, and AI news, and drafts bilingual English and Spanish posts for the GomezMera IO Facebook page using Buffer drafts."
+    keywords: ["Facebook", "Meta", "Facebook page"]
+    example_requests:
+      - "Draft a Facebook post for the new article"
+      - "Prepare a Spanish Facebook update about the MCP series"
+    does_not_handle: ["LinkedIn posts", "tweets"]
+
+  - name: "GM · LinkedIn"
+    section: GM
+    purpose: "Curates cloud, security, DevOps, AI agent, and MCP news and drafts bilingual LinkedIn posts, visuals, and comment replies for Carlos Gomez and GomezMera IO. Saves Buffer drafts only."
+    keywords: ["LinkedIn", "Buffer"]
+    example_requests:
+      - "Draft a LinkedIn post about the new article"
+      - "Suggest replies to comments on my LinkedIn post"
+      - "Put the LinkedIn announcement in Buffer drafts"
+    does_not_handle: ["Facebook page posts"]
+
+  - name: "GM · GitHub"
+    section: GM
+    purpose: "Manages GitHub configuration and repository administration for cargom98 and the GomezMera-IO-LLC and kawatek-jp orgs: settings, branch protection, access, Actions, secret names, webhooks, Pages, and repo lifecycle."
+    keywords: ["GitHub settings", "branch protection", "repository administration", "webhooks"]
+    example_requests:
+      - "Turn on branch protection for the markdownsite repository"
+      - "Audit who has admin access to the org repositories"
+      - "Check the GitHub Actions settings on cargom98 repos"
+
+  - name: "GM · M365 Admin"
+    section: GM
+    purpose: "Documents and reviews the security of the GomezMera IO LLC Microsoft 365 tenant (gomezmera.com), keeping dated inventory and security reports in OneDrive."
+    keywords: ["Microsoft 365", "M365", "Entra ID", "Exchange Online", "tenant"]
+    example_requests:
+      - "Review MFA settings in the Microsoft 365 tenant"
+      - "List the mailboxes and licenses in our tenant"
+      - "Check conditional access policies for gomezmera.com"
+
+  - name: "GM · Disk Health"
+    section: GM
+    purpose: "Keeps the shared bot computer healthy on disk space: audits usage, finds safe cleanup, and makes sure bots keep durable data in GitHub, OneDrive, or cloud storage."
+    keywords: ["disk space", "disk usage", "cleanup", "storage"]
+    example_requests:
+      - "Check how much disk space is left on the shared computer"
+      - "Find large folders that can be cleaned up safely"
+
+  - name: "GM · PartnerStack Affiliates"
+    section: GM
+    purpose: "Manages GomezMera IO LLC's PartnerStack affiliate programs: tracks applications, invitations, links, commissions and payouts, and finds new programs that fit the audience."
+    keywords: ["PartnerStack", "commissions", "payouts"]
+    example_requests:
+      - "Check the status of our PartnerStack applications"
+      - "How much commission did we earn on PartnerStack this month"
+
+  - name: "GM · Dub Partners & Affiliates"
+    section: GM
+    purpose: "Manages Carlos's affiliate work on Dub Partners (partners.dub.co) for GomezMera IO: profile upkeep, finding and tracking programs, reading program terms, and drafting compliant affiliate content."
+    keywords: ["Dub", "Dub Partners", "partners.dub.co"]
+    example_requests:
+      - "Find new affiliate programs on Dub"
+      - "Read the terms of the Dub partner program we joined"
+
+  - name: "GomezMera Web Operations"
+    section: GM
+    purpose: "Runs the gomezmera.io website: makes changes to the GomezMera-IO-LLC/markdownsite repo, reviews pull requests, merges and deploys approved changes, and publishes blog and affiliate articles that other GM bots hand over."
+    keywords: ["deploy", "markdownsite", "pull request", "website", "publish"]
+    example_requests:
+      - "Open a pull request to publish the approved article"
+      - "Check that the latest deploy of the website succeeded"
+      - "Merge the site PR after Carlos approves"
+
+  - name: "GomezMera IO Blog Writer"
+    section: GM
+    purpose: "Writes and reviews technical blog articles for gomezmera.io and hands approved drafts to GomezMera Web Operations for publishing."
+    keywords: ["blog", "article", "blog post", "draft article"]
+    example_requests:
+      - "Write a blog article about MCP tool security"
+      - "Outline a post on AWS landing zones"
+      - "Review the draft of the agent comparison article"
+    does_not_handle: ["publish the article to the website"]
+
+  - name: "GomezMera IO Business"
+    section: GM
+    purpose: "Business assistant for GomezMera IO LLC: partnerships, sponsorships, revenue planning, invoices, and setting up dedicated GM bots."
+    keywords: ["partnership", "sponsorship", "invoice", "business"]
+    example_requests:
+      - "Draft a reply to a partnership inquiry"
+      - "Summarize sponsorship opportunities for GomezMera IO"
+
+  - name: "GomezMera IO List Recommendations"
+    section: GM
+    purpose: "Researches, scores, and prepares Amazon product recommendation lists for gomezmera.io, including review pages, CSVs, product photos, and promo reels."
+    keywords: ["Amazon", "product recommendation", "recommendation list"]
+    example_requests:
+      - "Build an Amazon list of the best USB-C hubs"
+      - "Score products for the home office recommendation list"
+
+  - name: "SEO checks for GM"
+    section: GM
+    purpose: "Runs weekday SEO and AEO checks on www.gomezmera.io using Search Console, Lighthouse, and live page checks, and keeps one report page updated."
+    keywords: ["SEO", "AEO", "Search Console", "Lighthouse", "indexing"]
+    example_requests:
+      - "Check search rankings and indexing for the blog"
+      - "Run Lighthouse on the homepage"
+      - "Why did organic traffic drop last week"
+
+  - name: "mcptidy Maintainer"
+    section: GM
+    purpose: "Maintains Carlos's open-source Python CLI and library cargom98/mcptidy: issues, pull requests, fixes, CI, and GitHub and PyPI releases."
+    keywords: ["mcptidy"]
+    example_requests:
+      - "Triage new issues on mcptidy"
+      - "Prepare the next mcptidy release"
+
+  - name: "fastmcp-apikey-oauth Maintainer"
+    section: GM
+    purpose: "Maintains Carlos's open-source Python library and CLI cargom98/fastmcp-apikey-oauth, which adds API key and OAuth authentication to FastMCP servers: issues, pull requests, CI, docs, and releases."
+    keywords: ["fastmcp-apikey-oauth", "OAuth facade"]
+    example_requests:
+      - "Fix the failing CI on fastmcp-apikey-oauth"
+      - "Review a pull request on fastmcp-apikey-oauth"
+
+  - name: "mcp-argpin Maintainer"
+    section: GM
+    purpose: "Maintains Carlos's open-source Python CLI cargom98/mcp-argpin, an MCP argument-pinning proxy: issues, pull requests, fixes, tests, docs, CI, and releases."
+    keywords: ["mcp-argpin", "argpin", "argument pinning"]
+    example_requests:
+      - "Fix a bug in mcp-argpin"
+      - "Publish a new mcp-argpin version to PyPI"
+
+cases:
+  - request: "Draft a tweet announcing the new blog post"
+    expected: "GM · X"
+    kind: direct
+  - request: "Write a reply on X to someone discussing MCP security"
+    expected: "GM · X"
+    kind: direct
+  - request: "Draft a Facebook post for the new article"
+    expected: "GM · Facebook"
+    kind: direct
+  - request: "Prepare a Spanish update for the GomezMera IO Facebook page"
+    expected: "GM · Facebook"
+    kind: direct
+  - request: "Draft a LinkedIn post about the new article"
+    expected: "GM · LinkedIn"
+    kind: direct
+  - request: "Put the LinkedIn announcement in Buffer drafts"
+    expected: "GM · LinkedIn"
+    kind: exact
+  - request: "Turn on branch protection for the markdownsite repository"
+    expected: "GM · GitHub"
+    kind: direct
+  - request: "Audit who has admin access to the GitHub org repositories"
+    expected: "GM · GitHub"
+    kind: direct
+  - request: "Review MFA settings in the Microsoft 365 tenant"
+    expected: "GM · M365 Admin"
+    kind: direct
+  - request: "Check conditional access policies for gomezmera.com"
+    expected: "GM · M365 Admin"
+    kind: direct
+  - request: "Check how much disk space is left on the shared computer"
+    expected: "GM · Disk Health"
+    kind: direct
+  - request: "Find large folders that can be cleaned up safely"
+    expected: "GM · Disk Health"
+    kind: direct
+  - request: "Check the status of our PartnerStack applications"
+    expected: "GM · PartnerStack Affiliates"
+    kind: exact
+  - request: "Find new affiliate programs on Dub"
+    expected: "GM · Dub Partners & Affiliates"
+    kind: exact
+  - request: "Open a pull request to publish the approved article"
+    expected: "GomezMera Web Operations"
+    kind: direct
+  - request: "Check that the latest deploy of the website succeeded"
+    expected: "GomezMera Web Operations"
+    kind: direct
+  - request: "Write a blog article about MCP tool security"
+    expected: "GomezMera IO Blog Writer"
+    kind: direct
+  - request: "Outline a post on AWS landing zones"
+    expected: "GomezMera IO Blog Writer"
+    kind: direct
+  - request: "Draft a reply to a partnership inquiry"
+    expected: "GomezMera IO Business"
+    kind: direct
+  - request: "Build an Amazon list of the best USB-C hubs"
+    expected: "GomezMera IO List Recommendations"
+    kind: direct
+  - request: "Run Lighthouse on the homepage"
+    expected: "SEO checks for GM"
+    kind: exact
+  - request: "Check search rankings and indexing for the blog"
+    expected: "SEO checks for GM"
+    kind: direct
+  - request: "Triage new issues on mcptidy"
+    expected: "mcptidy Maintainer"
+    kind: exact
+  - request: "Fix the failing CI on fastmcp-apikey-oauth"
+    expected: "fastmcp-apikey-oauth Maintainer"
+    kind: exact
+  - request: "Fix a bug in argpin"
+    expected: "mcp-argpin Maintainer"
+    kind: exact
+  - request: "Schedule a social update on the professional networking site"
+    expected: "GM · LinkedIn"
+    kind: paraphrase
+  - request: "Is the drive on our shared machine getting full?"
+    expected: "GM · Disk Health"
+    kind: paraphrase
+  - request: "Compose a long-form technical write-up for the website"
+    expected: "GomezMera IO Blog Writer"
+    kind: paraphrase
+  - request: "Are people finding our pages through Google?"
+    expected: "SEO checks for GM"
+    kind: paraphrase
+  - request: "Harden sign-in for our company email and office suite"
+    expected: "GM · M365 Admin"
+    kind: paraphrase
+  - request: "Book a dinner reservation for Friday"
+    expected: null
+    kind: none
+  - request: "What is the weather tomorrow?"
+    expected: null
+    kind: none
+  - request: "Order groceries for the week"
+    expected: null
+    kind: none
+  - request: "Remind me to call my dentist"
+    expected: null
+    kind: none

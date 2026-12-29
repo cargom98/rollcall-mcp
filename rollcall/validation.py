@@ -31,6 +31,11 @@ TEXT_LIMITS = {
     "review_by": 10,
     "status": 16,
     "format": 4,
+    "example_requests": 300,
+    "keywords": 60,
+    "does_not_handle": 300,
+    "error_kind": 120,
+    "outcome": 16,
 }
 MAX_ITEMS = 50
 MAX_DATA_CLASSES = 7
@@ -38,10 +43,16 @@ MAX_COUNT = 1_000_000
 MAX_DAYS = 3650
 MAX_INPUT_CHARS = 32_000
 
-LIST_FIELDS = ("connectors", "accounts", "routines", "data_classes")
+LIST_FIELDS = (
+    "connectors", "accounts", "routines", "data_classes",
+    "example_requests", "keywords", "does_not_handle",
+)
+ROUTING_FIELDS = ("example_requests", "keywords", "does_not_handle")
+ROUTING_LIMITS = {"example_requests": 10, "keywords": 30, "does_not_handle": 10}
 PROFILE_FIELDS = (
     "name", "purpose", "owner", "section", "connectors", "accounts",
     "routines", "data_classes", "can_send_external", "can_spend", "review_by",
+    "example_requests", "keywords", "does_not_handle",
 )
 REQUIRED_FIELDS = ("name", "purpose", "owner", "section")
 STATUSES = ("pending", "active", "rejected", "retired")
@@ -76,6 +87,9 @@ class Profile(Strict):
     can_send_external: bool
     can_spend: bool
     review_by: str
+    example_requests: list[str] = []
+    keywords: list[str] = []
+    does_not_handle: list[str] = []
 
 
 UUID_RE = re.compile(
@@ -118,6 +132,7 @@ SECRET_COMPACT = (
 )
 KNOWN_FIELDS = set(TEXT_LIMITS) | set(PROFILE_FIELDS) | {
     "agent_id", "count", "days", "threshold", "status", "format",
+    "outcome", "error_kind",
 }
 
 
@@ -339,7 +354,10 @@ def profile_fields(data: dict[str, Any]) -> dict[str, Any]:
         elif key in LIST_FIELDS:
             if not isinstance(value, list):
                 raise RollcallError(f"{key}: must be a list.")
-            limit = MAX_DATA_CLASSES if key == "data_classes" else MAX_ITEMS
+            if key in ROUTING_LIMITS:
+                limit = ROUTING_LIMITS[key]
+            else:
+                limit = MAX_DATA_CLASSES if key == "data_classes" else MAX_ITEMS
             if len(value) > limit:
                 raise RollcallError(f"{key}: maximum is {limit} items.")
             items: list[Any] = []

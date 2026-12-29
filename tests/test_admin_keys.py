@@ -23,6 +23,7 @@ from rollcall.validation import RollcallError
 READ = {
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
+    "routing_misses", "connector_health",
 }
 MANAGE = {"approve_agent", "reject_agent", "retire_agent"}
 
@@ -402,7 +403,7 @@ def test_stdio_scopes_audit_and_mid_session_revoke(store, db_path, tmp_path, sco
                     assert key not in text
 
                 denied = calls(store)[len(entries):]
-                assert len(denied) == 10
+                assert len(denied) == len(READ | MANAGE)
                 assert all(
                     e["changes"]["decision"] == "denied"
                     and e["changes"]["key_label"] == "session-bot"
