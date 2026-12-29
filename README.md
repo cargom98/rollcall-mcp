@@ -263,7 +263,16 @@ Overlap detection compares every pair of active and pending agents, which is sui
 
 The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
 
-The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. It has two Bearer keys: `CONNECTOR_KEY` for agent tools, and `ADMIN_KEY` for every tool. With one shared connector key, rollcall cannot verify which bot is calling. That is the same limitation as the local agent connector.
+The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. Clients authorize with OAuth 2.1. Carlos signs in with GitHub, then grants `agent`, `admin:read`, or `admin:manage`. Static `CONNECTOR_KEY` and `ADMIN_KEY` still work while `ALLOW_STATIC_KEYS` is true.
+
+Worker threat model:
+
+- A bot with an agent credential can still claim any `agent_id` and can still lie about its own record. OAuth proves the owner approved that client and scope. It does not prove which bot is calling.
+- The assistant platform adds MCP connectors account-wide, so every bot can see every connector configured on that platform.
+- `admin:read` can read inventory and the pending-change queue. Only `admin:manage` can approve, reject, retire, or apply a queued change.
+- After a record is active, agent profile edits wait in that queue. Heartbeats and usage reports still apply.
+- Unauthenticated requests are rate-limited more tightly than authenticated ones. A limit returns HTTP 429 with `Retry-After`.
+- Static keys do not expire. Leave them enabled only until every connector uses OAuth, then set `ALLOW_STATIC_KEYS=false`.
 
 ## Roadmap
 

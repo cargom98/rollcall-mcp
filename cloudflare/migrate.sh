@@ -9,6 +9,7 @@ cd "$ROOT"
 DB_PATH="${ROLLCALL_DB:-/workspace/rollcall-data/rollcall.db}"
 TARGET="--remote"
 DB_NAME="rollcall"
+CONFIG_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,6 +31,15 @@ done
 if [[ ! -f "$DB_PATH" ]]; then
   echo "Local database not found: $DB_PATH" >&2
   exit 1
+fi
+
+if [[ "$TARGET" == "--remote" ]]; then
+  if [[ -f "$ROOT/wrangler.local.jsonc" ]]; then
+    CONFIG_ARGS=(--config "$ROOT/wrangler.local.jsonc")
+  else
+    echo "Remote migrate needs wrangler.local.jsonc. Run ./deploy.sh first." >&2
+    exit 1
+  fi
 fi
 
 umask 077
@@ -88,9 +98,9 @@ print(f"Prepared import of records from {src}", file=sys.stderr)
 PY
 
 echo "Applying schema migrations to D1 ($TARGET)..."
-npx wrangler d1 migrations apply "$DB_NAME" "$TARGET" --force
+npx wrangler d1 migrations apply "$DB_NAME" "$TARGET" --force "${CONFIG_ARGS[@]}"
 
 echo "Importing records into D1..."
-npx wrangler d1 execute "$DB_NAME" "$TARGET" --file "$SQL_FILE" --yes
+npx wrangler d1 execute "$DB_NAME" "$TARGET" --file "$SQL_FILE" --yes "${CONFIG_ARGS[@]}"
 
 echo "Migration finished. Local admin keys were not copied; the Worker uses CONNECTOR_KEY and ADMIN_KEY secrets."

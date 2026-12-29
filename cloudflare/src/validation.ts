@@ -117,6 +117,7 @@ const KNOWN_FIELDS = new Set([
   "format",
   "outcome",
   "error_kind",
+  "change_id",
 ]);
 
 export function isSecretField(name: string): boolean {

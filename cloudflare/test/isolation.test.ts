@@ -80,8 +80,8 @@ describe("auth and role isolation", () => {
       "SELECT actor_role, action, changes FROM audit_log WHERE action = 'tool_call' ORDER BY id",
     ).all<{ actor_role: string; action: string; changes: string }>();
     const calls = (rows.results ?? []).map((r) => ({ ...r, changes: JSON.parse(r.changes) }));
-    expect(calls.some((c) => c.actor_role === "agent" && c.changes.role === "connector" && c.changes.tool === "register_agent")).toBe(true);
-    expect(calls.some((c) => c.actor_role === "admin" && c.changes.role === "admin" && c.changes.tool === "list_agents")).toBe(true);
+    expect(calls.some((c) => c.actor_role === "agent" && c.changes.role === "agent" && c.changes.tool === "register_agent")).toBe(true);
+    expect(calls.some((c) => c.actor_role === "admin" && c.changes.role === "admin:manage" && c.changes.tool === "list_agents")).toBe(true);
     const dumped = JSON.stringify(calls);
     expect(dumped).not.toContain(CONNECTOR);
     expect(dumped).not.toContain(ADMIN);

@@ -3,6 +3,11 @@
 # Creates or reuses D1, applies migrations, generates keys only when missing
 # (unless --rotate), stores them as Worker secrets, deploys, and writes keys
 # to a 0600 file. Keys are never printed.
+#
+# Wrangler 4.177.0 (pinned in package.json) does not accept
+# `wrangler d1 create --json`. Create without that flag, then read the uuid
+# from `wrangler d1 list --json`. The tracked wrangler.jsonc is not rewritten;
+# the real database id goes into gitignored wrangler.local.jsonc.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +19,7 @@ for arg in "$@"; do
     --rotate) ROTATE=1 ;;
     -h|--help)
       echo "Usage: ./deploy.sh [--rotate]"
-      echo "Creates or reuses D1, migrates, sets CONNECTOR_KEY and ADMIN_KEY if needed, deploys."
+      echo "Creates or reuses D1 and OAuth KV, migrates, sets secrets if needed, deploys."
       exit 0
       ;;
     *)
@@ -25,7 +30,8 @@ for arg in "$@"; do
 done
 
 WRANGLER=(npx wrangler)
-CONFIG="$ROOT/wrangler.jsonc"
+CONFIG_SRC="$ROOT/wrangler.jsonc"
+CONFIG_LOCAL="$ROOT/wrangler.local.jsonc"
 KEYS_DIR="${ROLLCALL_KEYS_DIR:-$HOME/.rollcall}"
 KEYS_FILE="$KEYS_DIR/cloudflare-keys"
 DB_NAME="rollcall"
@@ -41,41 +47,34 @@ need npx
 need python3
 need openssl
 
-echo "Checking Wrangler authentication..."
-if ! "${WRANGLER[@]}" whoami >/dev/null; then
-  echo "Wrangler is not authenticated. Run: npx wrangler login" >&2
+wrangler_version="$("${WRANGLER[@]}" --version | tr -d '[:space:]')"
+if [[ "$wrangler_version" != "4.177.0" ]]; then
+  echo "This deploy script is verified against Wrangler 4.177.0; found ${wrangler_version}." >&2
+  echo "Run npm install in cloudflare/ so npx uses the version pinned in package.json." >&2
   exit 1
 fi
 
+echo "Checking Wrangler authentication..."
+if ! "${WRANGLER[@]}" whoami >/dev/null; then
+  echo "Wrangler is not authenticated. Run: npx wrangler login" >&2
+  echo "For headless deploys, set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID." >&2
+  exit 1
+fi
+
+lookup_db_id() {
+  local list_json
+  list_json="$("${WRANGLER[@]}" d1 list --json)"
+  printf '%s' "$list_json" | python3 "$ROOT/scripts/d1-id.py"
+}
+
 echo "Creating or reusing D1 database '$DB_NAME'..."
-LIST_JSON="$("${WRANGLER[@]}" d1 list --json)"
-DB_ID="$(LIST_JSON="$LIST_JSON" python3 - <<'PY'
-import json, os
-rows = json.loads(os.environ["LIST_JSON"])
-for row in rows:
-    name = row.get("name") or row.get("database_name")
-    if name == "rollcall":
-        print(row.get("uuid") or row.get("database_id") or "")
-        break
-PY
-)"
+DB_ID="$(lookup_db_id)"
 
 if [[ -z "$DB_ID" ]]; then
-  CREATE_OUT="$("${WRANGLER[@]}" d1 create "$DB_NAME" --json || true)"
-  if [[ -z "$CREATE_OUT" ]]; then
-    CREATE_OUT="$("${WRANGLER[@]}" d1 create "$DB_NAME")"
-  fi
-  DB_ID="$(CREATE_OUT="$CREATE_OUT" python3 - <<'PY'
-import json, os, re
-text = os.environ["CREATE_OUT"]
-try:
-    data = json.loads(text)
-    print(data.get("uuid") or data.get("database_id") or data.get("id") or "")
-except Exception:
-    match = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text)
-    print(match.group(0) if match else "")
-PY
-)"
+  # Do not pass --json: Wrangler 4.177.0 rejects it as an unknown argument.
+  # --update-config=false skips the prompt that would rewrite wrangler.jsonc.
+  "${WRANGLER[@]}" d1 create "$DB_NAME" --update-config=false
+  DB_ID="$(lookup_db_id)"
 fi
 
 if [[ -z "$DB_ID" ]]; then
@@ -83,14 +82,34 @@ if [[ -z "$DB_ID" ]]; then
   exit 1
 fi
 
-python3 - "$CONFIG" "$DB_ID" <<'PY'
-import pathlib, re, sys
-path = pathlib.Path(sys.argv[1])
-db_id = sys.argv[2]
-text = path.read_text()
-updated = re.sub(r'"database_id":\s*"[^"]+"', f'"database_id": "{db_id}"', text, count=1)
-path.write_text(updated)
-PY
+lookup_kv_id() {
+  local list_json
+  list_json="$("${WRANGLER[@]}" kv namespace list)"
+  printf '%s' "$list_json" | python3 "$ROOT/scripts/kv-id.py"
+}
+
+echo "Creating or reusing KV namespace 'rollcall-oauth'..."
+KV_ID="$(lookup_kv_id)"
+if [[ -z "$KV_ID" ]]; then
+  "${WRANGLER[@]}" kv namespace create rollcall-oauth --update-config=false
+  KV_ID="$(lookup_kv_id)"
+fi
+if [[ -z "$KV_ID" ]]; then
+  echo "Could not determine the OAuth KV namespace id." >&2
+  exit 1
+fi
+
+OWNER_LOGINS="${OWNER_GITHUB_LOGINS:-}"
+if [[ -z "$OWNER_LOGINS" && -t 0 ]]; then
+  read -r -p "GitHub logins allowed to authorize rollcall (comma-separated): " OWNER_LOGINS
+fi
+OVERRIDES="$(python3 -c 'import json,os; print(json.dumps({k: os.environ[k] for k in ("OWNER_GITHUB_LOGINS","OWNER_AUTH_MODE","ALLOW_STATIC_KEYS","STATIC_ADMIN_SCOPE","OWNER_EMAILS","ACCESS_TEAM_DOMAIN","ACCESS_AUD") if os.environ.get(k)}))')"
+if [[ -n "$OWNER_LOGINS" ]]; then
+  OVERRIDES="$(OWNER_GITHUB_LOGINS="$OWNER_LOGINS" python3 -c 'import json,os,sys; data=json.loads(sys.argv[1]); data["OWNER_GITHUB_LOGINS"]=os.environ["OWNER_GITHUB_LOGINS"]; print(json.dumps(data))' "$OVERRIDES")"
+fi
+
+python3 "$ROOT/scripts/write-local-config.py" "$CONFIG_SRC" "$CONFIG_LOCAL" "$DB_ID" "$KV_ID" "$OVERRIDES"
+WRANGLER+=(--config "$CONFIG_LOCAL")
 
 echo "Applying D1 migrations..."
 "${WRANGLER[@]}" d1 migrations apply "$DB_NAME" --remote --force
@@ -139,11 +158,43 @@ if [[ "$NEED_ADMIN" -eq 1 ]]; then
   printf '%s' "$ADMIN_KEY" | "${WRANGLER[@]}" secret put ADMIN_KEY >/dev/null
 fi
 
+if [[ " $EXISTING " != *" SESSION_SECRET "* || -z "${SESSION_SECRET:-}" || "$ROTATE" -eq 1 ]]; then
+  if [[ "$ROTATE" -eq 1 || " $EXISTING " != *" SESSION_SECRET "* ]]; then
+    SESSION_SECRET="$(generate_key "rc_sess_")"
+    printf '%s' "$SESSION_SECRET" | "${WRANGLER[@]}" secret put SESSION_SECRET >/dev/null
+  fi
+fi
+
+put_secret_from_env_or_prompt() {
+  local name="$1"
+  local value="${!name:-}"
+  if [[ " $EXISTING " == *" $name "* && "$ROTATE" -eq 0 && -z "$value" ]]; then
+    return 0
+  fi
+  if [[ -z "$value" && -t 0 ]]; then
+    read -r -s -p "$name: " value
+    echo >&2
+  fi
+  if [[ -z "$value" ]]; then
+    echo "$name is not set. OAuth authorize stays unavailable until you run: printf '%s' \"\$$name\" | npx wrangler secret put $name --config wrangler.local.jsonc" >&2
+    return 0
+  fi
+  printf '%s' "$value" | "${WRANGLER[@]}" secret put "$name" >/dev/null
+}
+
+put_secret_from_env_or_prompt GITHUB_CLIENT_ID
+put_secret_from_env_or_prompt GITHUB_CLIENT_SECRET
+
+if [[ -n "${ADMIN_READ_KEY:-}" ]]; then
+  printf '%s' "$ADMIN_READ_KEY" | "${WRANGLER[@]}" secret put ADMIN_READ_KEY >/dev/null
+fi
+
 TMP_KEYS="$(mktemp "$KEYS_DIR/cloudflare-keys.XXXXXX")"
 chmod 600 "$TMP_KEYS"
 cat > "$TMP_KEYS" <<EOF
 CONNECTOR_KEY=${CONNECTOR_KEY}
 ADMIN_KEY=${ADMIN_KEY}
+SESSION_SECRET=${SESSION_SECRET}
 EOF
 mv "$TMP_KEYS" "$KEYS_FILE"
 chmod 600 "$KEYS_FILE"
@@ -161,4 +212,5 @@ else
   echo "Worker URL: see the Wrangler deploy output above, then append /mcp"
 fi
 echo "Keys file (mode 0600): $KEYS_FILE"
+echo "Local Wrangler config (gitignored): $CONFIG_LOCAL"
 echo "Keys were not printed. Copy them from that file into bot connector configs."

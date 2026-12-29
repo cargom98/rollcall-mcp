@@ -5,3 +5,4 @@ node_modules/
 dist/
 *.keys
 .rollcall-keys
+wrangler.local.jsonc
