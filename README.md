@@ -4,6 +4,13 @@ rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, reg
 
 Version 0.3.0. Runs on Linux with Python 3.11 or later.
 
+## Choose how to run rollcall
+
+- **Local stdio (Python).** Bots on this machine start `rollcall serve` and share one SQLite database. Follow [docs/local-setup.md](docs/local-setup.md).
+- **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local Worker development is covered at the end of the local setup guide.
+
+The rest of this README is the shared reference: tools, data model, routing, and limits.
+
 ## Install
 
 Keep the virtual environment in a directory that is not dot-named if your environment removes hidden caches.
@@ -254,88 +261,9 @@ Overlap detection compares every pair of active and pending agents, which is sui
 
 ## Cloudflare Worker
 
-The `cloudflare/` directory is a remote MCP server for the same registry. The local Python stdio server is unchanged. The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5` for embeddings (same BGE small English model family as local fastembed). Matching still blends 0.20 BM25 with 0.80 semantic score.
+The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
 
-### Keys
-
-The Worker has exactly two keys, both sent as `Authorization: Bearer <key>`:
-
-- **CONNECTOR_KEY** unlocks only the agent-role tools: `register_agent`, `update_agent`, `heartbeat`, `report_usage`, `who_handles`, `get_my_record`, `route_feedback`.
-- **ADMIN_KEY** unlocks every tool, including admin inventory tools and `approve_agent` / `reject_agent` / `retire_agent`.
-
-Keys are Worker secrets. They are compared in constant time. Every tool call is audited with its role. The connector key cannot list admin tools or call them. `who_handles` never returns connectors or accounts. Full inventory stays admin-only.
-
-**Trade-off:** with one shared connector key, rollcall cannot verify which bot is calling. That is the same limitation as the local agent connector, where the caller supplies `agent_id`. Any bot that has the connector key can read or change another bot's record if it knows the ID. Mitigations remain pending approval, the audit log, and `access_vs_use`.
-
-### Local Worker development
-
-    cd /workspace/rollcall/cloudflare
-    npm install
-    npx wrangler d1 migrations apply rollcall --local
-    # Put local keys in cloudflare/.dev.vars (gitignored):
-    # CONNECTOR_KEY=...
-    # ADMIN_KEY=...
-    npx wrangler dev
-
-Tests:
-
-    cd /workspace/rollcall/cloudflare
-    npm test
-    npm run eval
-
-`npm run eval` scores `evals/routing.yaml` with the Worker matching code. Workers AI does not run in this local/CI environment, so the eval uses the same local `BAAI/bge-small-en-v1.5` embeddings as Python 0.3.0. After deploy, production `who_handles` calls Workers AI.
-
-### Deploy
-
-Do this from the owner's machine after `npx wrangler login`. The deploy script is idempotent: it creates or reuses the `rollcall` D1 database, writes the database id into `wrangler.jsonc`, applies migrations, generates `CONNECTOR_KEY` and `ADMIN_KEY` only when those secrets are missing, stores them as Worker secrets, deploys, and writes the keys to a 0600 file. Keys are never printed.
-
-    cd /workspace/rollcall/cloudflare
-    npm install
-    ./deploy.sh
-
-Rotate both keys:
-
-    ./deploy.sh --rotate
-
-The script prints the Worker URL and the path of the keys file (default `~/.rollcall/cloudflare-keys`). Copy keys from that file into connector configs. Do not commit the file.
-
-Account steps Carlos still has to do: create or use a Cloudflare account, enable Workers and Workers AI, run `npx wrangler login`, then run `./deploy.sh`. Placeholder D1 ids in git are replaced on first deploy.
-
-### Migrate the local database
-
-    cd /workspace/rollcall/cloudflare
-    ./migrate.sh
-    ./migrate.sh --db /path/to/rollcall.db --remote
-
-Default source is `/workspace/rollcall-data/rollcall.db`. The script copies agents, audit, usage, outcomes, routing feedback, and embedding cache rows. Local admin-key rows are not copied.
-
-### Bot connector config
-
-Give ordinary bots only the connector key. Give the admin key only to the owner.
-
-    {
-      "mcpServers": {
-        "rollcall": {
-          "url": "https://rollcall.<account>.workers.dev/mcp",
-          "headers": {
-            "Authorization": "Bearer <CONNECTOR_KEY>"
-          }
-        }
-      }
-    }
-
-    {
-      "mcpServers": {
-        "rollcall-admin": {
-          "url": "https://rollcall.<account>.workers.dev/mcp",
-          "headers": {
-            "Authorization": "Bearer <ADMIN_KEY>"
-          }
-        }
-      }
-    }
-
-Replace the URL with the value printed by `./deploy.sh`. Clients must support Streamable HTTP.
+The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. It has two Bearer keys: `CONNECTOR_KEY` for agent tools, and `ADMIN_KEY` for every tool. With one shared connector key, rollcall cannot verify which bot is calling. That is the same limitation as the local agent connector.
 
 ## Roadmap
 

@@ -1,0 +1,227 @@
+# Local setup
+
+This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md).
+
+## Prerequisites
+
+- Linux
+- Python 3.11 or later (`python3 --version`)
+- `git`
+- Optional: [`uv`](https://docs.astral.sh/uv/) for creating the virtual environment
+- Optional, for local Worker development: Node.js 20 or later and npm
+
+The package is `rollcall-mcp`. It installs the `rollcall` command.
+
+## Clone and install
+
+Use a virtual environment directory that is not dot-named. Some environments delete hidden caches such as `.venv`.
+
+```sh
+git clone https://github.com/cargom98/rollcall-mcp.git
+cd rollcall-mcp
+python3 -m venv venv
+./venv/bin/pip install -c constraints.txt -e '.[test]'
+```
+
+With uv:
+
+```sh
+uv venv venv --python python3.11
+uv pip install --python ./venv/bin/python -c constraints.txt -e '.[test]'
+```
+
+Confirm the CLI:
+
+```sh
+./venv/bin/rollcall --version
+./venv/bin/rollcall --help
+```
+
+## Data directory and environment variables
+
+By default the SQLite database is `/workspace/rollcall-data/rollcall.db`. The embedding model cache is `/workspace/rollcall-data/models`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ROLLCALL_DB` | `/workspace/rollcall-data/rollcall.db` | SQLite inventory. Empty values are rejected. |
+| `ROLLCALL_ADMIN_KEY` | unset | Required to start `rollcall serve --role admin`. |
+| `ROLLCALL_MODEL_DIR` | `/workspace/rollcall-data/models` | Local `BAAI/bge-small-en-v1.5` cache. |
+| `ROLLCALL_EMBEDDINGS` | `auto` | Set to `off` to force lexical matching. |
+| `ROLLCALL_STALE_DAYS` | `14` | Heartbeat age used by stale warnings. |
+| `ROLLCALL_ALLOW_MODEL_DOWNLOAD` | unset | Set to `1` to allow a download when a cached model is already present. |
+
+If you override `ROLLCALL_DB`, put it in a dedicated directory owned by the current user with permission `0700`. The default data directory is created as `0700` and the database files as `0600`.
+
+```sh
+mkdir -p /workspace/rollcall-data
+chmod 700 /workspace/rollcall-data
+export ROLLCALL_DB=/workspace/rollcall-data/rollcall.db
+```
+
+Use the same `ROLLCALL_DB` for the owner CLI, both MCP connectors, and admin-key commands.
+
+## Create admin keys
+
+Admin keys are created from the owner's shell. The create command prints the key once, to stdout. The database stores only its SHA-256 hash.
+
+```sh
+./venv/bin/rollcall admin-key create --label inventory-reader --scope read
+./venv/bin/rollcall admin-key create --label inventory-manager --scope manage
+./venv/bin/rollcall admin-key list
+./venv/bin/rollcall admin-key revoke --label inventory-reader
+```
+
+- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`
+- **manage**: all read tools plus `approve_agent`, `reject_agent`, and `retire_agent`
+
+Labels stay reserved after revocation. Use a new label for a replacement key. Copy the printed key into the admin connector config. Do not commit it.
+
+## Run the MCP server
+
+Each bot connection starts its own stdio process. All processes share one database.
+
+Agent role (no key):
+
+```sh
+ROLLCALL_DB=/workspace/rollcall-data/rollcall.db ./venv/bin/rollcall serve --role agent
+```
+
+Admin role:
+
+```sh
+ROLLCALL_DB=/workspace/rollcall-data/rollcall.db \
+ROLLCALL_ADMIN_KEY='<admin-key>' \
+./venv/bin/rollcall serve --role admin
+```
+
+`serve --help` shows `--role {agent,admin}`. The default role is `agent`. The admin server refuses to start if the key is missing, unknown, or revoked.
+
+## MCP client configuration
+
+Give ordinary bots only the agent connector. Give an admin connector only to the owner or a bot the owner trusts.
+
+Agent:
+
+```json
+{
+  "mcpServers": {
+    "rollcall": {
+      "command": "/absolute/path/to/rollcall-mcp/venv/bin/rollcall",
+      "args": ["serve", "--role", "agent"],
+      "env": {
+        "ROLLCALL_DB": "/workspace/rollcall-data/rollcall.db"
+      }
+    }
+  }
+}
+```
+
+Admin:
+
+```json
+{
+  "mcpServers": {
+    "rollcall-admin": {
+      "command": "/absolute/path/to/rollcall-mcp/venv/bin/rollcall",
+      "args": ["serve", "--role", "admin"],
+      "env": {
+        "ROLLCALL_DB": "/workspace/rollcall-data/rollcall.db",
+        "ROLLCALL_ADMIN_KEY": "<admin-key>"
+      }
+    }
+  }
+}
+```
+
+Replace the command path and `<admin-key>`. Both connectors must use the same database.
+
+## Owner CLI
+
+These commands need shell access to the database. They do not need an admin key.
+
+```sh
+./venv/bin/rollcall list
+./venv/bin/rollcall list --status pending --section GM
+./venv/bin/rollcall approve <agent_id>
+./venv/bin/rollcall export --format json
+./venv/bin/rollcall export --format md
+./venv/bin/rollcall eval
+./venv/bin/rollcall eval --verbose
+```
+
+`list --status` accepts `pending`, `active`, `rejected`, or `retired`. Exports go to stdout and contain the full inventory. Save them only to a private location, for example with `umask 077`.
+
+`eval` scores `evals/routing.yaml` in a temporary database. It does not use the live inventory. `--file` points at another evaluation file.
+
+## Backups
+
+Stop writers if you can, then copy the database and its SQLite sidecar files:
+
+```sh
+umask 077
+mkdir -p /workspace/rollcall-data/backups
+cp -a /workspace/rollcall-data/rollcall.db \
+      /workspace/rollcall-data/rollcall.db-wal \
+      /workspace/rollcall-data/rollcall.db-shm \
+      /workspace/rollcall-data/backups/ 2>/dev/null || true
+```
+
+If WAL files are absent, copying `rollcall.db` is enough. Keep backups private: they contain the full inventory and admin-key hashes.
+
+To restore, stop the connectors, replace the database files, and start the connectors again.
+
+## Tests and routing eval
+
+```sh
+./venv/bin/pytest -q
+./venv/bin/rollcall eval --verbose
+```
+
+Tests use temporary databases. The 0.3.0 hybrid eval on `evals/routing.yaml` is 96.7% top-1. The regression floor is 93.3%.
+
+## Local Worker development
+
+This subsection runs the Cloudflare Worker on the same machine. It does not deploy.
+
+Prerequisites: Node.js 20 or later.
+
+```sh
+cd cloudflare
+npm install
+cp .dev.vars.example .dev.vars
+```
+
+Edit `.dev.vars` and set local values for `CONNECTOR_KEY` and `ADMIN_KEY`. `.dev.vars` is gitignored. Then apply the local D1 schema and start the dev server:
+
+```sh
+npx wrangler d1 migrations apply rollcall --local
+npx wrangler dev
+```
+
+`wrangler dev` listens on `http://localhost:8787` by default. The MCP endpoint is `http://localhost:8787/mcp`. Health is `http://localhost:8787/health`.
+
+Local MCP client example:
+
+```json
+{
+  "mcpServers": {
+    "rollcall": {
+      "url": "http://localhost:8787/mcp",
+      "headers": {
+        "Authorization": "Bearer <CONNECTOR_KEY>"
+      }
+    }
+  }
+}
+```
+
+Use the admin key in the same header when you need admin tools. Workers AI always calls the Cloudflare account, even during local development, and needs Wrangler authentication for hybrid matching. Without Workers AI, `who_handles` falls back to lexical matching.
+
+Worker tests and the offline routing eval:
+
+```sh
+npm test
+npm run eval
+```
+
+`npm run eval` uses the local Python embedding model. It does not call Workers AI.
