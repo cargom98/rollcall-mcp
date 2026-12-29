@@ -4,6 +4,13 @@ rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, reg
 
 Version 0.3.0. Runs on Linux with Python 3.11 or later.
 
+## Choose how to run rollcall
+
+- **Local stdio (Python).** Bots on this machine start `rollcall serve` and share one SQLite database. Follow [docs/local-setup.md](docs/local-setup.md).
+- **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local Worker development is covered at the end of the local setup guide.
+
+The rest of this README is the shared reference: tools, data model, routing, and limits.
+
 ## Install
 
 Keep the virtual environment in a directory that is not dot-named if your environment removes hidden caches.
@@ -251,6 +258,12 @@ All bots on the shared computer run as the same Linux user. File permissions (07
 Usage is self-reported. A missing usage report means rollcall received no report; it does not prove the connector was unused. Secret detection is heuristic and can miss secrets or reject legitimate text. Canonical UUIDs are accepted as agent IDs, but UUID-like values are rejected in other fields because they resemble tokens.
 
 Overlap detection compares every pair of active and pending agents, which is suitable for tens or hundreds of bots. Heartbeats are audited and the audit log grows over time.
+
+## Cloudflare Worker
+
+The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
+
+The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. It has two Bearer keys: `CONNECTOR_KEY` for agent tools, and `ADMIN_KEY` for every tool. With one shared connector key, rollcall cannot verify which bot is calling. That is the same limitation as the local agent connector.
 
 ## Roadmap
 

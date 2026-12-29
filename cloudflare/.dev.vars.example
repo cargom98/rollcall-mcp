@@ -1,0 +1,3 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit real keys.
+CONNECTOR_KEY=replace-with-a-local-connector-key
+ADMIN_KEY=replace-with-a-local-admin-key

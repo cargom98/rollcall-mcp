@@ -1,4 +1,6 @@
 /venv/
+/.venv/
+/rollcall-venv/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -11,3 +13,9 @@ __pycache__/
 *.db-shm
 *.db-journal
 /rollcall-data/
+/cloudflare/node_modules/
+/cloudflare/.wrangler/
+/cloudflare/.dev.vars
+/cloudflare/.mf/
+/cloudflare/*.keys
+/cloudflare/.migrate-*.sql

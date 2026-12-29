@@ -1,0 +1,678 @@
+/** D1-backed inventory store. Behavior mirrors the local SQLite Store. */
+import { embedCached, embedWithAi, type EmbedFn } from "./embeddings";
+import { RollcallError } from "./errors";
+import { document, qualityHints, rank, staleDays } from "./matching";
+import { blast, blastWeights, overlaps, tokenize } from "./similarity";
+import type { AgentRecord, Role, Routine } from "./types";
+import * as v from "./validation";
+
+const LIST_FIELDS = new Set<string>(v.LIST_FIELDS);
+const AGENT_COLUMNS = [
+  "agent_id", "name", "purpose", "owner", "section", "connectors", "accounts",
+  "routines", "data_classes", "can_send_external", "can_spend", "review_by",
+  "status", "registered_at", "updated_at", "last_heartbeat",
+  "example_requests", "keywords", "does_not_handle",
+] as const;
+
+type AgentRow = Record<string, unknown>;
+
+function dump(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+function encode(key: string, value: unknown): unknown {
+  if (LIST_FIELDS.has(key)) return dump(value);
+  if (key === "can_send_external" || key === "can_spend") return value ? 1 : 0;
+  return value;
+}
+
+function decode(row: AgentRow): AgentRecord {
+  const result = { ...row } as Record<string, unknown>;
+  for (const key of v.LIST_FIELDS) {
+    result[key] = result[key] != null ? JSON.parse(String(result[key])) : [];
+  }
+  result.can_send_external = Boolean(result.can_send_external);
+  result.can_spend = Boolean(result.can_spend);
+  return result as AgentRecord;
+}
+
+function iso(now = new Date()): string {
+  // Match Python timespec=microseconds as closely as JS allows.
+  const ms = now.toISOString();
+  return ms.replace("Z", "000+00:00");
+}
+
+export class Store {
+  db: D1Database;
+  ai: Ai | null;
+  embedOverride: EmbedFn | null;
+  staleDaysValue: number;
+  clock: () => Date;
+
+  constructor(opts: {
+    db: D1Database;
+    ai?: Ai | null;
+    embed?: EmbedFn | null;
+    staleDays?: string;
+    clock?: () => Date;
+  }) {
+    this.db = opts.db;
+    this.ai = opts.ai ?? null;
+    this.embedOverride = opts.embed ?? null;
+    this.staleDaysValue = staleDays(opts.staleDays);
+    this.clock = opts.clock ?? (() => new Date());
+  }
+
+  now(): Date {
+    return this.clock();
+  }
+
+  stamp(): string {
+    return iso(this.now());
+  }
+
+  async audit(role: Role, agentId: string, action: string, changes: unknown): Promise<void> {
+    await this.db
+      .prepare(
+        "INSERT INTO audit_log(timestamp, actor_role, agent_id, action, changes) VALUES (?, ?, ?, ?, ?)",
+      )
+      .bind(this.stamp(), role === "admin" ? "admin" : "agent", agentId, action, dump(changes))
+      .run();
+  }
+
+  async get(aid: string): Promise<AgentRecord> {
+    const id = v.agentId(aid);
+    const row = await this.db.prepare("SELECT * FROM agents WHERE agent_id = ?").bind(id).first<AgentRow>();
+    if (!row) throw new RollcallError("Agent is not registered.");
+    return decode(row);
+  }
+
+  async all(): Promise<AgentRecord[]> {
+    const rows = await this.db.prepare("SELECT * FROM agents ORDER BY section, name, agent_id").all<AgentRow>();
+    return (rows.results ?? []).map(decode);
+  }
+
+  async apply(old: AgentRecord, fields: Record<string, unknown>, actor: Role, action: string): Promise<AgentRecord> {
+    const changes: Record<string, { old: unknown; new: unknown }> = {};
+    for (const [k, value] of Object.entries(fields)) {
+      if (JSON.stringify((old as Record<string, unknown>)[k]) !== JSON.stringify(value)) {
+        changes[k] = { old: (old as Record<string, unknown>)[k], new: value };
+      }
+    }
+    if (!Object.keys(changes).length) return old;
+    const stamp = this.stamp();
+    const values = { ...fields };
+    if (action !== "heartbeat") values.updated_at = stamp;
+    const assignments = Object.keys(values).map((key) => `${key} = ?`).join(", ");
+    await this.db
+      .prepare(`UPDATE agents SET ${assignments} WHERE agent_id = ?`)
+      .bind(...Object.entries(values).map(([k, value]) => encode(k, value)), old.agent_id)
+      .run();
+    await this.audit(actor, old.agent_id, action, changes);
+    return this.get(old.agent_id);
+  }
+
+  async register(aid: string, fields: Record<string, unknown>, actor: Role = "connector"): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const data = v.profileFields(fields);
+    const missing = v.REQUIRED_FIELDS.filter((k) => !(k in data));
+    if (missing.length) throw new RollcallError(`Missing required fields: ${missing.join(", ")}.`);
+    const existing = await this.db.prepare("SELECT 1 FROM agents WHERE agent_id = ?").bind(id).first();
+    if (existing) {
+      const record = await this.apply(await this.get(id), data, actor, "register_update");
+      return { created: false, agent: record, quality_hints: qualityHints(record) };
+    }
+    const stamp = this.stamp();
+    const review = new Date(this.now().getTime() + 90 * 86400000).toISOString().slice(0, 10);
+    const profile: Record<string, unknown> = {
+      connectors: [],
+      accounts: [],
+      routines: [],
+      data_classes: [],
+      example_requests: [],
+      keywords: [],
+      does_not_handle: [],
+      can_send_external: false,
+      can_spend: false,
+      review_by: review,
+      ...data,
+    };
+    const record: Record<string, unknown> = {
+      agent_id: id,
+      ...profile,
+      status: "pending",
+      registered_at: stamp,
+      updated_at: stamp,
+      last_heartbeat: stamp,
+    };
+    const placeholders = AGENT_COLUMNS.map(() => "?").join(", ");
+    await this.db
+      .prepare(`INSERT INTO agents (${AGENT_COLUMNS.join(", ")}) VALUES (${placeholders})`)
+      .bind(...AGENT_COLUMNS.map((k) => encode(k, record[k])))
+      .run();
+    const changes: Record<string, unknown> = {};
+    for (const k of AGENT_COLUMNS) changes[k] = { old: null, new: record[k] };
+    await this.audit(actor, id, "create", changes);
+    const stored = await this.get(id);
+    return { created: true, agent: stored, quality_hints: qualityHints(stored) };
+  }
+
+  async update(aid: string, fields: Record<string, unknown>, actor: Role = "connector"): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const data = v.profileFields(fields);
+    if (!Object.keys(data).length) throw new RollcallError("Provide at least one field to update.");
+    const record = await this.apply(await this.get(id), data, actor, "update");
+    return { ...record, quality_hints: qualityHints(record) };
+  }
+
+  async heartbeat(aid: string, actor: Role = "connector"): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const record = await this.apply(await this.get(id), { last_heartbeat: this.stamp() }, actor, "heartbeat");
+    return { agent_id: id, status: record.status, last_heartbeat: record.last_heartbeat };
+  }
+
+  async reportUsage(
+    aid: string,
+    connector: string,
+    tool: string,
+    count: unknown = 1,
+    outcome: unknown = undefined,
+    errorKind: unknown = undefined,
+    actor: Role = "connector",
+  ): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const conn = v.text(connector, "connector");
+    const toolName = v.text(tool, "tool");
+    const n = v.integer(count, "count", 1, v.MAX_COUNT);
+    let outcomeValue: string | null = null;
+    let errorValue: string | null = null;
+    if (outcome !== undefined && outcome !== null) outcomeValue = v.choice(outcome, "outcome", ["ok", "error"]);
+    if (errorKind !== undefined && errorKind !== null) {
+      errorValue = v.text(errorKind, "error_kind");
+      if (outcomeValue !== "error") throw new RollcallError("error_kind: only allowed when outcome is error.");
+    }
+    await this.get(id);
+    const stamp = this.stamp();
+    await this.db
+      .prepare(
+        `INSERT INTO usage(agent_id, connector, tool, count, first_used, last_used)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id, connector, tool) DO UPDATE SET
+           count = usage.count + excluded.count,
+           last_used = excluded.last_used`,
+      )
+      .bind(id, conn, toolName, n, stamp, stamp)
+      .run();
+    if (outcomeValue) {
+      await this.db
+        .prepare(
+          `INSERT INTO usage_outcomes(agent_id, connector, tool, count, outcome, error_kind, reported_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id, conn, toolName, n, outcomeValue, errorValue, stamp)
+        .run();
+      await this.audit(actor, id, "report_usage", {
+        connector: conn, tool: toolName, count: n, outcome: outcomeValue, error_kind: errorValue,
+      });
+    }
+    const row = await this.db
+      .prepare("SELECT * FROM usage WHERE agent_id = ? AND connector = ? AND tool = ?")
+      .bind(id, conn, toolName)
+      .first<Record<string, unknown>>();
+    const result = { ...(row ?? {}) };
+    if (outcomeValue) {
+      result.outcome = outcomeValue;
+      result.error_kind = errorValue;
+    }
+    return result;
+  }
+
+  async setStatus(aid: string, status: "active" | "rejected" | "retired"): Promise<AgentRecord> {
+    const id = v.agentId(aid);
+    const action = { active: "approve", rejected: "reject", retired: "retire" }[status];
+    return this.apply(await this.get(id), { status }, "admin", action);
+  }
+
+  async myRecord(aid: string): Promise<Record<string, unknown>> {
+    const record = await this.get(aid);
+    return { ...record, quality_hints: qualityHints(record) };
+  }
+
+  async routeFeedback(aid: string, request: string, outcome: string, actor: Role = "connector"): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const req = v.text(request, "request");
+    const out = v.choice(outcome, "outcome", ["mine", "not_mine", "partial"]);
+    const record = await this.get(id);
+    const stamp = this.stamp();
+    const inserted = await this.db
+      .prepare("INSERT INTO route_feedback(agent_id, request, outcome, created_at) VALUES (?, ?, ?, ?)")
+      .bind(id, req, out, stamp)
+      .run();
+    await this.audit(actor, id, "route_feedback", { request: req, outcome: out });
+    return {
+      feedback_id: inserted.meta.last_row_id,
+      agent_id: id,
+      name: record.name,
+      outcome: out,
+      recorded_at: stamp,
+    };
+  }
+
+  async feedback(): Promise<{ agent_id: string; request: string; outcome: string; created_at: string }[]> {
+    const rows = await this.db
+      .prepare("SELECT agent_id, request, outcome, created_at FROM route_feedback ORDER BY id")
+      .all<{ agent_id: string; request: string; outcome: string; created_at: string }>();
+    return rows.results ?? [];
+  }
+
+  async health(days = 7): Promise<Record<string, { errors: number; total: number }>> {
+    const cutoff = iso(new Date(this.now().getTime() - days * 86400000));
+    const rows = await this.db
+      .prepare(
+        `SELECT agent_id,
+                SUM(CASE WHEN outcome = 'error' THEN count ELSE 0 END) AS errors,
+                SUM(count) AS total
+         FROM usage_outcomes WHERE reported_at >= ? GROUP BY agent_id`,
+      )
+      .bind(cutoff)
+      .all<{ agent_id: string; errors: number; total: number }>();
+    const health: Record<string, { errors: number; total: number }> = {};
+    for (const row of rows.results ?? []) health[row.agent_id] = { errors: row.errors, total: row.total };
+    return health;
+  }
+
+  async detail(aid: string): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const record = await this.get(id);
+    const usage = await this.db
+      .prepare("SELECT * FROM usage WHERE agent_id = ? ORDER BY connector, tool")
+      .bind(id)
+      .all();
+    const auditRows = await this.db
+      .prepare("SELECT * FROM audit_log WHERE agent_id = ? ORDER BY id DESC LIMIT 100")
+      .bind(id)
+      .all<Record<string, unknown>>();
+    const recent = (auditRows.results ?? []).map((r) => ({ ...r, changes: JSON.parse(String(r.changes)) }));
+    return { agent: record, usage: usage.results ?? [], recent_audit: recent };
+  }
+
+  async listAgents(status?: string | null, section?: string | null): Promise<AgentRecord[]> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (status != null) {
+      params.push(v.choice(status, "status", v.STATUSES));
+      clauses.push("status = ?");
+    }
+    if (section != null) {
+      params.push(v.text(section, "section"));
+      clauses.push("section = ? COLLATE NOCASE");
+    }
+    const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+    const rows = await this.db
+      .prepare("SELECT * FROM agents" + where + " ORDER BY section, name, agent_id")
+      .bind(...params)
+      .all<AgentRow>();
+    return (rows.results ?? []).map(decode);
+  }
+
+  async summary(agents?: AgentRecord[]): Promise<Record<string, unknown>> {
+    const everyone = agents ?? (await this.listAgents());
+    const byStatus: Record<string, number> = { pending: 0, active: 0, rejected: 0, retired: 0 };
+    const bySection: Record<string, number> = {};
+    const cutoff = new Date(this.now().getTime() - this.staleDaysValue * 86400000);
+    let stale = 0;
+    for (const agent of everyone) {
+      byStatus[agent.status] = (byStatus[agent.status] ?? 0) + 1;
+      bySection[agent.section] = (bySection[agent.section] ?? 0) + 1;
+      if (agent.status !== "retired" && new Date(agent.last_heartbeat) < cutoff) stale += 1;
+    }
+    const sections = Object.fromEntries(
+      Object.entries(bySection).sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase())),
+    );
+    return {
+      total: everyone.length,
+      by_status: byStatus,
+      by_section: sections,
+      stale_count: stale,
+      stale_days: this.staleDaysValue,
+      pending_approvals: byStatus.pending ?? 0,
+    };
+  }
+
+  async embedTexts(texts: string[]): Promise<number[][] | null> {
+    const embed: EmbedFn =
+      this.embedOverride ??
+      (this.ai ? (batch) => embedWithAi(this.ai!, batch) : async () => null);
+    return embedCached(this.db, texts, embed, this.stamp());
+  }
+
+  async whoHandles(request: string, mode: "auto" | "lexical" | "hybrid" = "auto"): Promise<Record<string, unknown>> {
+    const req = v.text(request, "request");
+    const agents = await this.all();
+    const feedback = await this.feedback();
+    const health = await this.health();
+    let vectors: number[][] | null = null;
+    if (mode !== "lexical") {
+      const active = agents.filter((a) => a.status === "active");
+      const texts = [req];
+      for (const agent of active) {
+        texts.push(document(agent));
+        texts.push(...(agent.example_requests ?? []));
+      }
+      texts.push(...feedback.map((f) => f.request));
+      vectors = active.length ? await this.embedTexts(texts) : await this.embedTexts([req]);
+      if (mode === "hybrid" && !vectors) {
+        // Hybrid requested but embeddings failed: fall through to lexical via rank().
+      }
+    }
+    return rank({
+      agents,
+      request: req,
+      vectors,
+      feedback,
+      health,
+      now: this.now(),
+      mode: mode === "hybrid" && !vectors ? "auto" : mode,
+      staleDays: this.staleDaysValue,
+    });
+  }
+
+  async findOverlaps(threshold: unknown = 0.5): Promise<Record<string, unknown>> {
+    if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+      throw new RollcallError("threshold: must be a number from 0 to 1.");
+    }
+    const agents = await this.listAgents();
+    const pairs = overlaps(agents, threshold);
+    const records = new Map(agents.map((a) => [a.agent_id, a]));
+    for (const pair of pairs) {
+      const a = records.get((pair.agent_a as { agent_id: string }).agent_id)!;
+      const b = records.get((pair.agent_b as { agent_id: string }).agent_id)!;
+      pair.shared_terms = [...new Set(tokenize(a.purpose + " " + a.name))].filter((t) =>
+        new Set(tokenize(b.purpose + " " + b.name)).has(t),
+      ).sort();
+      const p = pair.purpose_similarity as number;
+      const c = pair.access_jaccard as number;
+      const names = `${a.name} and ${b.name}`;
+      if (p >= 0.6 && c >= 0.5) {
+        pair.recommendation = "merge";
+        pair.why = `${names} describe nearly the same job and share most of their connectors and accounts.`;
+      } else if (p >= 0.35 || c >= 0.5) {
+        pair.recommendation = "split responsibilities";
+        pair.why =
+          `${names} overlap on ` +
+          (p >= 0.35 ? "purpose" : "access") +
+          " but not both; give each a distinct scope in its purpose and does_not_handle.";
+      } else {
+        pair.recommendation = "fine";
+        pair.why = `${names} share little purpose or access; no change needed.`;
+      }
+    }
+    return {
+      threshold,
+      formula: "0.7 * purpose TF-IDF cosine + 0.3 * Jaccard of connectors and accounts",
+      overlaps: pairs,
+    };
+  }
+
+  async accessVsUse(days: unknown = 30): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const cutoff = iso(new Date(this.now().getTime() - window * 86400000));
+    const agents = await this.all();
+    const usage = await this.db
+      .prepare("SELECT * FROM usage WHERE last_used >= ? ORDER BY agent_id, connector, tool")
+      .bind(cutoff)
+      .all<{ agent_id: string; connector: string }>();
+    const byAgent = new Map<string, { connector: string }[]>();
+    for (const item of usage.results ?? []) {
+      const list = byAgent.get(item.agent_id) ?? [];
+      list.push(item);
+      byAgent.set(item.agent_id, list);
+    }
+    const results = [];
+    for (const agent of agents) {
+      if (agent.status === "retired" || agent.status === "rejected") continue;
+      const declared = new Map<string, string>();
+      for (const c of agent.connectors) if (!declared.has(c.toLowerCase())) declared.set(c.toLowerCase(), c);
+      const used = new Map<string, string>();
+      for (const item of byAgent.get(agent.agent_id) ?? []) {
+        if (!used.has(item.connector.toLowerCase())) used.set(item.connector.toLowerCase(), item.connector);
+      }
+      const unused = [...declared.keys()].filter((k) => !used.has(k)).map((k) => declared.get(k)!).sort();
+      const undeclared = [...used.keys()].filter((k) => !declared.has(k)).map((k) => used.get(k)!).sort();
+      const flags = [
+        ...unused.map((c) => ({ type: "unused_declared_connector", connector: c })),
+        ...undeclared.map((c) => ({ type: "undeclared_connector_usage", connector: c })),
+      ];
+      const actions = [
+        ...unused.map((c) => `Remove connector ${c} from bot ${agent.name} (declared, no use in ${window} days)`),
+        ...undeclared.map((c) => `Declare connector ${c} on bot ${agent.name} (used but undeclared)`),
+      ];
+      results.push({
+        agent_id: agent.agent_id,
+        name: agent.name,
+        status: agent.status,
+        unused_declared_connectors: unused,
+        undeclared_connector_usage: undeclared,
+        flags,
+        actions,
+      });
+    }
+    return {
+      days: window,
+      since: cutoff,
+      flagged_agents: results.filter((r) => r.flags.length).length,
+      actions: results.flatMap((r) => r.actions),
+      agents: results,
+    };
+  }
+
+  async staleAgents(days: unknown = 14): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const now = this.now();
+    const cutoff = new Date(now.getTime() - window * 86400000);
+    const results = [];
+    for (const agent of await this.listAgents()) {
+      if (agent.status === "retired") continue;
+      const reasons: string[] = [];
+      if (new Date(agent.last_heartbeat) < cutoff) reasons.push("stale_heartbeat");
+      if (agent.review_by < now.toISOString().slice(0, 10)) reasons.push("review_overdue");
+      if (reasons.length) {
+        results.push({
+          agent_id: agent.agent_id,
+          name: agent.name,
+          owner: agent.owner,
+          section: agent.section,
+          status: agent.status,
+          last_heartbeat: agent.last_heartbeat,
+          review_by: agent.review_by,
+          reasons,
+          suggested_action: staleAction(agent, reasons),
+        });
+      }
+    }
+    return { days: window, agents: results };
+  }
+
+  async blastRadius(): Promise<Record<string, unknown>> {
+    const agents = [];
+    for (const record of await this.listAgents()) {
+      if (record.status !== "pending" && record.status !== "active") continue;
+      const item = blast(record);
+      item.factors = blastFactors(record, item);
+      agents.push(item);
+    }
+    agents.sort((a, b) => (b.score as number) - (a.score as number) || String(a.agent_id).localeCompare(String(b.agent_id)));
+    return { weights: blastWeights(), agents };
+  }
+
+  async exportInventory(format: unknown = "json"): Promise<Record<string, unknown>> {
+    const fmt = v.choice(format, "format", ["md", "json"]);
+    const agents = await this.listAgents();
+    const generated = this.stamp();
+    const summary = await this.summary(agents);
+    const content =
+      fmt === "json"
+        ? JSON.stringify({ summary, generated_at: generated, agents }, null, 2)
+        : markdown(agents, generated, summary);
+    return { summary, format: fmt, content };
+  }
+
+  async routingMisses(days: unknown = 30): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const cutoff = iso(new Date(this.now().getTime() - window * 86400000));
+    const rows = await this.db
+      .prepare(
+        `SELECT f.agent_id, a.name, f.request, f.outcome, f.created_at
+         FROM route_feedback f JOIN agents a ON a.agent_id = f.agent_id
+         WHERE f.created_at >= ? ORDER BY f.id`,
+      )
+      .bind(cutoff)
+      .all<{ agent_id: string; name: string; request: string; outcome: string; created_at: string }>();
+    const grouped = new Map<string, { agent_id: string; name: string; not_mine_count: number; requests: { request: string; reported_at: string }[]; hint?: string }>();
+    const outcomes = { mine: 0, not_mine: 0, partial: 0 };
+    for (const row of rows.results ?? []) {
+      outcomes[row.outcome as keyof typeof outcomes] += 1;
+      if (row.outcome !== "not_mine") continue;
+      const item = grouped.get(row.agent_id) ?? {
+        agent_id: row.agent_id, name: row.name, not_mine_count: 0, requests: [],
+      };
+      item.not_mine_count += 1;
+      item.requests.push({ request: row.request, reported_at: row.created_at });
+      grouped.set(row.agent_id, item);
+    }
+    const bots = [...grouped.values()].sort(
+      (a, b) => b.not_mine_count - a.not_mine_count || a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+    );
+    for (const bot of bots) {
+      bot.hint =
+        `${bot.name} was routed ${bot.not_mine_count} request(s) it said were not its own. ` +
+        "Review its purpose, keywords, and example_requests, and add these requests to does_not_handle " +
+        "or to the bot that actually handles them.";
+    }
+    return { days: window, since: cutoff, feedback_counts: outcomes, bots };
+  }
+
+  async connectorHealth(days: unknown = 7): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const cutoff = iso(new Date(this.now().getTime() - window * 86400000));
+    const rows = await this.db
+      .prepare(
+        `SELECT u.agent_id, a.name, u.connector, u.outcome, u.error_kind, u.count
+         FROM usage_outcomes u JOIN agents a ON a.agent_id = u.agent_id
+         WHERE u.reported_at >= ? ORDER BY u.connector, a.name`,
+      )
+      .bind(cutoff)
+      .all<{ agent_id: string; name: string; connector: string; outcome: string; error_kind: string | null; count: number }>();
+    const connectors = new Map<string, {
+      connector: string; ok: number; errors: number; error_kinds: Record<string, number>;
+      bots: Map<string, { agent_id: string; name: string; ok: number; errors: number }>;
+    }>();
+    for (const row of rows.results ?? []) {
+      const key = row.connector.toLowerCase();
+      const item = connectors.get(key) ?? {
+        connector: row.connector, ok: 0, errors: 0, error_kinds: {}, bots: new Map(),
+      };
+      const field = row.outcome === "error" ? "errors" : "ok";
+      item[field] += row.count;
+      if (row.outcome === "error" && row.error_kind) {
+        item.error_kinds[row.error_kind] = (item.error_kinds[row.error_kind] ?? 0) + row.count;
+      }
+      const bot = item.bots.get(row.agent_id) ?? { agent_id: row.agent_id, name: row.name, ok: 0, errors: 0 };
+      bot[field] += row.count;
+      item.bots.set(row.agent_id, bot);
+      connectors.set(key, item);
+    }
+    const result = [...connectors.values()]
+      .sort((a, b) => b.errors - a.errors || a.connector.toLowerCase().localeCompare(b.connector.toLowerCase()))
+      .map((item) => {
+        const bots = [...item.bots.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+        const total = item.ok + item.errors;
+        let status = "healthy";
+        if (item.errors && item.errors / total > 0.5) status = "failing";
+        else if (item.errors) status = "degraded";
+        return {
+          connector: item.connector,
+          ok: item.ok,
+          errors: item.errors,
+          status,
+          error_kinds: Object.fromEntries(Object.entries(item.error_kinds).sort()),
+          affected_bots: bots.filter((b) => b.errors),
+          bots,
+        };
+      });
+    return {
+      days: window,
+      since: cutoff,
+      note: "Only usage reported with an outcome is counted. Reports without outcome are not classified.",
+      connectors: result,
+    };
+  }
+}
+
+function staleAction(agent: AgentRecord, reasons: string[]): string {
+  const name = agent.name;
+  if (agent.status === "pending") return `Approve or reject ${name}; it is still waiting for owner approval.`;
+  if (reasons.includes("stale_heartbeat") && reasons.includes("review_overdue")) {
+    return `Ask ${name} to check in; if it is no longer used, retire it. Its review date has also passed, so review its access.`;
+  }
+  if (reasons.includes("stale_heartbeat")) {
+    return `Ask ${name} to send a heartbeat; if it is no longer used, retire it.`;
+  }
+  return `Review ${name}'s access and purpose, then set a new review_by date.`;
+}
+
+function blastFactors(record: AgentRecord, item: Record<string, unknown>): Record<string, unknown>[] {
+  const breakdown = item.breakdown as Record<string, number>;
+  const classes = [...record.data_classes].sort().join(", ") || "none";
+  const connectors = [...new Set(record.connectors.map((c) => c.trim()))].sort();
+  return [
+    { factor: "data_classes", points: breakdown.data, detail: `Data classes: ${classes}.` },
+    {
+      factor: "can_send_external",
+      points: breakdown.can_send_external,
+      detail: record.can_send_external ? "Can send to people outside." : "Does not send externally.",
+    },
+    {
+      factor: "can_spend",
+      points: breakdown.can_spend,
+      detail: record.can_spend ? "Can spend money." : "Does not spend money.",
+    },
+    { factor: "connectors", points: breakdown.connectors, detail: `${connectors.length} declared connector(s).` },
+  ];
+}
+
+function cell(value: unknown): string {
+  let text: string;
+  if (typeof value === "boolean") text = value ? "yes" : "no";
+  else if (Array.isArray(value)) {
+    text = value.map((x) => (x && typeof x === "object" && "name" in x ? `${(x as Routine).name} (${(x as Routine).schedule})` : String(x))).join("; ");
+  } else text = String(value);
+  text = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  for (const char of ["\\", "`", "*", "_", "[", "]", "|"]) text = text.replaceAll(char, "\\" + char);
+  return text.split(/\r?\n/).join(" ");
+}
+
+function markdown(agents: AgentRecord[], generated: string, summary: Record<string, unknown>): string {
+  const columns: [keyof AgentRecord, string][] = [
+    ["agent_id", "Agent ID"], ["name", "Name"], ["section", "Section"],
+    ["owner", "Owner"], ["status", "Status"], ["purpose", "Purpose"],
+    ["connectors", "Connectors"], ["accounts", "Accounts"],
+    ["routines", "Routines"], ["data_classes", "Data classes"],
+    ["can_send_external", "Sends externally"], ["can_spend", "Spends money"],
+    ["review_by", "Review by"], ["last_heartbeat", "Last heartbeat"],
+  ];
+  const lines = ["# rollcall agent inventory", "", `Generated: ${generated}`, "", "## Summary", ""];
+  const byStatus = summary.by_status as Record<string, number>;
+  const bySection = summary.by_section as Record<string, number>;
+  lines.push(`- Total agents: ${summary.total}`);
+  lines.push("- By status: " + Object.entries(byStatus).map(([k, n]) => `${k}: ${n}`).join(", "));
+  lines.push("- By section: " + (Object.entries(bySection).map(([k, n]) => `${cell(k)}: ${n}`).join(", ") || "none"));
+  lines.push(`- Stale (no heartbeat in ${summary.stale_days} days, not retired): ${summary.stale_count}`);
+  lines.push(`- Pending approvals: ${summary.pending_approvals}`, "");
+  lines.push("| " + columns.map(([, title]) => title).join(" | ") + " |");
+  lines.push("| " + columns.map(() => "---").join(" | ") + " |");
+  for (const agent of agents) {
+    lines.push("| " + columns.map(([key]) => cell(agent[key])).join(" | ") + " |");
+  }
+  return lines.join("\n") + "\n";
+}

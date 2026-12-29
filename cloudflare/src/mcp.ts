@@ -1,0 +1,262 @@
+/** Role-gated MCP tools. Connector keys never see admin tools. */
+import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { ADMIN_TOOLS, AGENT_TOOLS } from "./auth";
+import { RollcallError } from "./errors";
+import { Store } from "./store";
+import type { Role } from "./types";
+import * as v from "./validation";
+
+const optionalString = z.string().optional();
+const optionalStringList = z.array(z.string()).optional();
+const optionalBool = z.boolean().optional();
+
+function jsonResult(data: unknown) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(data) }],
+    structuredContent: data as Record<string, unknown>,
+  };
+}
+
+function errorResult(message: string) {
+  return {
+    content: [{ type: "text" as const, text: message }],
+    isError: true,
+  };
+}
+
+function supplied(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+async function runTool(
+  store: Store,
+  role: Role,
+  name: string,
+  args: Record<string, unknown>,
+  allowed: readonly string[],
+  fn: () => Promise<unknown>,
+) {
+  const recorded = allowed.includes(name) ? name : "<unknown>";
+  const target = typeof args.agent_id === "string" ? args.agent_id : "";
+  try {
+    v.screen(args);
+    if (!allowed.includes(name)) {
+      await store.audit(role, target, "tool_call", { role, tool: recorded, decision: "denied" });
+      return errorResult("Unknown tool for this role.");
+    }
+    for (const [key, value] of Object.entries(args)) {
+      if (value === null) throw new RollcallError(`${key}: null is not allowed; omit the field instead.`);
+    }
+    await store.audit(role, target, "tool_call", { role, tool: recorded, decision: "allowed" });
+    return jsonResult(await fn());
+  } catch (exc) {
+    const message =
+      exc instanceof RollcallError
+        ? exc.message
+        : "Internal error while processing the request.";
+    try {
+      await store.audit(role, target, "tool_call", { role, tool: recorded, decision: "error" });
+    } catch {
+      // Keep the original error if audit write fails after a tool error.
+    }
+    return errorResult(message);
+  }
+}
+
+export function createServer(store: Store, role: Role): McpServer {
+  const server = new McpServer({
+    name: role === "admin" ? "rollcall-admin" : "rollcall",
+    version: "0.3.0",
+  });
+  const allowed = role === "admin" ? [...AGENT_TOOLS, ...ADMIN_TOOLS] : [...AGENT_TOOLS];
+
+  const add = (
+    name: string,
+    description: string,
+    schema: Record<string, z.ZodTypeAny>,
+    fn: (args: Record<string, unknown>) => Promise<unknown>,
+  ) => {
+    if (!allowed.includes(name)) return;
+    server.registerTool(
+      name,
+      { description, inputSchema: schema },
+      async (args) => runTool(store, role, name, (args ?? {}) as Record<string, unknown>, allowed, () => fn((args ?? {}) as Record<string, unknown>)),
+    );
+  };
+
+  add(
+    "register_agent",
+    "Register a bot as pending owner approval. Re-registering updates supplied fields and keeps status. Use account labels only, never credentials.",
+    {
+      agent_id: z.string(),
+      name: z.string(),
+      purpose: z.string(),
+      owner: z.string(),
+      section: z.string(),
+      connectors: optionalStringList,
+      accounts: optionalStringList,
+      routines: z.array(z.object({ name: z.string(), schedule: z.string() })).optional(),
+      data_classes: optionalStringList,
+      can_send_external: optionalBool,
+      can_spend: optionalBool,
+      review_by: optionalString,
+      example_requests: optionalStringList,
+      keywords: optionalStringList,
+      does_not_handle: optionalStringList,
+    },
+    async (args) => {
+      const { agent_id, ...fields } = args;
+      return store.register(String(agent_id), supplied(fields), role);
+    },
+  );
+
+  add(
+    "update_agent",
+    "Partially update a registered bot. Supplied lists replace existing lists. Status can only be changed by the owner.",
+    {
+      agent_id: z.string(),
+      name: optionalString,
+      purpose: optionalString,
+      owner: optionalString,
+      section: optionalString,
+      connectors: optionalStringList,
+      accounts: optionalStringList,
+      routines: z.array(z.object({ name: z.string(), schedule: z.string() })).optional(),
+      data_classes: optionalStringList,
+      can_send_external: optionalBool,
+      can_spend: optionalBool,
+      review_by: optionalString,
+      example_requests: optionalStringList,
+      keywords: optionalStringList,
+      does_not_handle: optionalStringList,
+    },
+    async (args) => {
+      const { agent_id, ...fields } = args;
+      return store.update(String(agent_id), supplied(fields), role);
+    },
+  );
+
+  add("heartbeat", "Record that a registered bot is still active.", { agent_id: z.string() }, (args) =>
+    store.heartbeat(String(args.agent_id), role),
+  );
+
+  add(
+    "report_usage",
+    "Add connector and tool usage counts. Optionally report outcome (ok or error) and a short error_kind label. Do not include tool arguments, results, or raw error text.",
+    {
+      agent_id: z.string(),
+      connector: z.string(),
+      tool: z.string(),
+      count: z.number().int().optional(),
+      outcome: z.enum(["ok", "error"]).optional(),
+      error_kind: optionalString,
+    },
+    (args) =>
+      store.reportUsage(
+        String(args.agent_id),
+        String(args.connector),
+        String(args.tool),
+        args.count ?? 1,
+        args.outcome,
+        args.error_kind,
+        role,
+      ),
+  );
+
+  add(
+    "who_handles",
+    "Find up to three active bots matching a request, with verdict, confidence, matched terms, reasons, warnings, and next step. Check this before creating a new bot.",
+    { request: z.string() },
+    (args) => store.whoHandles(String(args.request)),
+  );
+
+  add(
+    "route_feedback",
+    "Report whether a routed request belonged to this bot: mine, not_mine, or partial. Used to improve later routing.",
+    { agent_id: z.string(), request: z.string(), outcome: z.enum(["mine", "not_mine", "partial"]) },
+    (args) => store.routeFeedback(String(args.agent_id), String(args.request), String(args.outcome), role),
+  );
+
+  add(
+    "get_my_record",
+    "Read the inventory record for the given bot ID, with quality hints for improving routing.",
+    { agent_id: z.string() },
+    (args) => store.myRecord(String(args.agent_id)),
+  );
+
+  add(
+    "list_agents",
+    "List the full inventory, optionally filtered by status and section. Starts with summary counts for the whole inventory.",
+    { status: optionalString, section: optionalString },
+    async (args) => ({
+      summary: await store.summary(),
+      agents: await store.listAgents(
+        args.status == null ? null : String(args.status),
+        args.section == null ? null : String(args.section),
+      ),
+    }),
+  );
+
+  add(
+    "get_agent",
+    "Read a bot record, its reported usage, and its 100 most recent audit entries.",
+    { agent_id: z.string() },
+    (args) => store.detail(String(args.agent_id)),
+  );
+
+  add("approve_agent", "Approve a bot and set its status to active.", { agent_id: z.string() }, (args) =>
+    store.setStatus(String(args.agent_id), "active"),
+  );
+  add("reject_agent", "Reject a bot so it is excluded from routing.", { agent_id: z.string() }, (args) =>
+    store.setStatus(String(args.agent_id), "rejected"),
+  );
+  add("retire_agent", "Retire a bot while retaining its record and audit history.", { agent_id: z.string() }, (args) =>
+    store.setStatus(String(args.agent_id), "retired"),
+  );
+
+  add(
+    "find_overlaps",
+    "Find active or pending bots with overlapping purposes and access. Score = 0.7 * purpose cosine + 0.3 * access Jaccard.",
+    { threshold: z.number().optional() },
+    (args) => store.findOverlaps(args.threshold ?? 0.5),
+  );
+  add(
+    "access_vs_use",
+    "Flag declared connectors without recent reported usage and recent usage of undeclared connectors.",
+    { days: z.number().int().optional() },
+    (args) => store.accessVsUse(args.days ?? 30),
+  );
+  add(
+    "stale_agents",
+    "Find non-retired bots with an old heartbeat or a past review date.",
+    { days: z.number().int().optional() },
+    (args) => store.staleAgents(args.days ?? 14),
+  );
+  add(
+    "blast_radius",
+    "Score active and pending bots from 0 to 100 using documented data, sending, spending, and connector weights.",
+    {},
+    () => store.blastRadius(),
+  );
+  add(
+    "export_inventory",
+    "Export the full inventory as Markdown or JSON, with summary counts first.",
+    { format: z.enum(["md", "json"]).optional() },
+    (args) => store.exportInventory(args.format ?? "json"),
+  );
+  add(
+    "routing_misses",
+    "List not_mine routing feedback grouped by bot, with a hint to fix each bot's purpose or examples.",
+    { days: z.number().int().optional() },
+    (args) => store.routingMisses(args.days ?? 30),
+  );
+  add(
+    "connector_health",
+    "Show ok and error counts per connector from usage reported with an outcome, and which bots are affected.",
+    { days: z.number().int().optional() },
+    (args) => store.connectorHealth(args.days ?? 7),
+  );
+
+  return server;
+}
