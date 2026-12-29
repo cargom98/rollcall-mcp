@@ -41,6 +41,7 @@ ADMIN = AGENT | {
     "list_agents", "get_agent", "approve_agent", "reject_agent", "retire_agent",
     "find_overlaps", "access_vs_use", "stale_agents", "blast_radius",
     "export_inventory", "routing_misses", "connector_health",
+    "list_pending_changes", "approve_pending_change", "reject_pending_change",
 }
 
 def post(key=None):
@@ -93,4 +94,15 @@ names = tool_names(body)
 if names != ADMIN:
     raise SystemExit(f"admin tools/list mismatch: {sorted(names)}")
 print("admin key -> all tools")
+
+meta_url = url.rsplit("/mcp", 1)[0] + "/.well-known/oauth-protected-resource/mcp"
+req = urllib.request.Request(meta_url, headers={"User-Agent": UA})
+try:
+    with urllib.request.urlopen(req) as resp:
+        meta = json.loads(resp.read().decode())
+        if resp.status != 200 or "authorization_servers" not in meta:
+            raise SystemExit("OAuth protected resource metadata missing")
+except urllib.error.HTTPError as exc:
+    raise SystemExit(f"OAuth metadata failed with HTTP {exc.code}")
+print("oauth metadata -> 200")
 PY

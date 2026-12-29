@@ -1,10 +1,10 @@
 /** Role-gated MCP tools. Connector keys never see admin tools. */
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { ADMIN_TOOLS, AGENT_TOOLS } from "./auth";
+import { roleFor, toolsFor } from "./auth";
 import { RollcallError } from "./errors";
 import { Store } from "./store";
-import type { Role } from "./types";
+import type { Role, Scope } from "./types";
 import * as v from "./validation";
 
 const optionalString = z.string().optional();
@@ -32,6 +32,7 @@ function supplied(fields: Record<string, unknown>): Record<string, unknown> {
 async function runTool(
   store: Store,
   role: Role,
+  scope: Scope,
   name: string,
   args: Record<string, unknown>,
   allowed: readonly string[],
@@ -42,13 +43,13 @@ async function runTool(
   try {
     v.screen(args);
     if (!allowed.includes(name)) {
-      await store.audit(role, target, "tool_call", { role, tool: recorded, decision: "denied" });
+      await store.audit(role, target, "tool_call", { role: scope, tool: recorded, decision: "denied" });
       return errorResult("Unknown tool for this role.");
     }
     for (const [key, value] of Object.entries(args)) {
       if (value === null) throw new RollcallError(`${key}: null is not allowed; omit the field instead.`);
     }
-    await store.audit(role, target, "tool_call", { role, tool: recorded, decision: "allowed" });
+    await store.audit(role, target, "tool_call", { role: scope, tool: recorded, decision: "allowed" });
     return jsonResult(await fn());
   } catch (exc) {
     const message =
@@ -56,7 +57,7 @@ async function runTool(
         ? exc.message
         : "Internal error while processing the request.";
     try {
-      await store.audit(role, target, "tool_call", { role, tool: recorded, decision: "error" });
+      await store.audit(role, target, "tool_call", { role: scope, tool: recorded, decision: "error" });
     } catch {
       // Keep the original error if audit write fails after a tool error.
     }
@@ -64,12 +65,14 @@ async function runTool(
   }
 }
 
-export function createServer(store: Store, role: Role): McpServer {
+export function createServer(store: Store, scope: Scope): McpServer {
+  const role = roleFor(scope);
+  const lockActive = scope === "agent";
   const server = new McpServer({
-    name: role === "admin" ? "rollcall-admin" : "rollcall",
+    name: scope === "agent" ? "rollcall" : "rollcall-admin",
     version: "0.3.0",
   });
-  const allowed = role === "admin" ? [...AGENT_TOOLS, ...ADMIN_TOOLS] : [...AGENT_TOOLS];
+  const allowed = toolsFor(scope);
 
   const add = (
     name: string,
@@ -81,7 +84,10 @@ export function createServer(store: Store, role: Role): McpServer {
     server.registerTool(
       name,
       { description, inputSchema: schema },
-      async (args) => runTool(store, role, name, (args ?? {}) as Record<string, unknown>, allowed, () => fn((args ?? {}) as Record<string, unknown>)),
+      async (args) =>
+        runTool(store, role, scope, name, (args ?? {}) as Record<string, unknown>, allowed, () =>
+          fn((args ?? {}) as Record<string, unknown>),
+        ),
     );
   };
 
@@ -107,7 +113,7 @@ export function createServer(store: Store, role: Role): McpServer {
     },
     async (args) => {
       const { agent_id, ...fields } = args;
-      return store.register(String(agent_id), supplied(fields), role);
+      return store.register(String(agent_id), supplied(fields), role, lockActive);
     },
   );
 
@@ -133,7 +139,7 @@ export function createServer(store: Store, role: Role): McpServer {
     },
     async (args) => {
       const { agent_id, ...fields } = args;
-      return store.update(String(agent_id), supplied(fields), role);
+      return store.update(String(agent_id), supplied(fields), role, lockActive);
     },
   );
 
@@ -256,6 +262,27 @@ export function createServer(store: Store, role: Role): McpServer {
     "Show ok and error counts per connector from usage reported with an outcome, and which bots are affected.",
     { days: z.number().int().optional() },
     (args) => store.connectorHealth(args.days ?? 7),
+  );
+
+  add(
+    "list_pending_changes",
+    "List queued profile changes for approved bots. Defaults to changes still waiting for owner review.",
+    { status: optionalString },
+    async (args) => ({
+      changes: await store.listPendingChanges(args.status == null ? "pending" : String(args.status)),
+    }),
+  );
+  add(
+    "approve_pending_change",
+    "Apply a queued profile change to an approved bot.",
+    { change_id: z.number().int() },
+    (args) => store.resolvePendingChange(Number(args.change_id), "approved"),
+  );
+  add(
+    "reject_pending_change",
+    "Reject a queued profile change and leave the approved bot record unchanged.",
+    { change_id: z.number().int() },
+    (args) => store.resolvePendingChange(Number(args.change_id), "rejected"),
   );
 
   return server;

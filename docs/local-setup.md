@@ -191,7 +191,7 @@ npm install
 cp .dev.vars.example .dev.vars
 ```
 
-Edit `.dev.vars` and set local values for `CONNECTOR_KEY` and `ADMIN_KEY`. `.dev.vars` is gitignored. Then apply the local D1 schema and start the dev server:
+Edit `.dev.vars` and set local values for `CONNECTOR_KEY`, `ADMIN_KEY`, `SESSION_SECRET`, `GITHUB_CLIENT_ID`, and `GITHUB_CLIENT_SECRET`. `.dev.vars` is gitignored. Pass the owner login at startup, for example `npx wrangler dev --var OWNER_GITHUB_LOGINS:<github-login>`, so the tracked config stays unchanged. Then apply the local D1 schema and start the dev server. Local OAuth also needs the KV binding from `wrangler.jsonc`; `wrangler dev` creates a local KV namespace for it.
 
 ```sh
 npx wrangler d1 migrations apply rollcall --local

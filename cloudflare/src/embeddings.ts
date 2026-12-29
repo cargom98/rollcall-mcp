@@ -1,5 +1,4 @@
 /** Workers AI embeddings with a D1 cache. Falls back to lexical matching. */
-import type { Env } from "./types";
 
 export const MODEL_NAME = "@cf/baai/bge-small-en-v1.5";
 const BATCH = 50;
