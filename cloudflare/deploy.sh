@@ -3,6 +3,11 @@
 # Creates or reuses D1, applies migrations, generates keys only when missing
 # (unless --rotate), stores them as Worker secrets, deploys, and writes keys
 # to a 0600 file. Keys are never printed.
+#
+# Wrangler 4.177.0 (pinned in package.json) does not accept
+# `wrangler d1 create --json`. Create without that flag, then read the uuid
+# from `wrangler d1 list --json`. The tracked wrangler.jsonc is not rewritten;
+# the real database id goes into gitignored wrangler.local.jsonc.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +30,8 @@ for arg in "$@"; do
 done
 
 WRANGLER=(npx wrangler)
-CONFIG="$ROOT/wrangler.jsonc"
+CONFIG_SRC="$ROOT/wrangler.jsonc"
+CONFIG_LOCAL="$ROOT/wrangler.local.jsonc"
 KEYS_DIR="${ROLLCALL_KEYS_DIR:-$HOME/.rollcall}"
 KEYS_FILE="$KEYS_DIR/cloudflare-keys"
 DB_NAME="rollcall"
@@ -41,41 +47,34 @@ need npx
 need python3
 need openssl
 
-echo "Checking Wrangler authentication..."
-if ! "${WRANGLER[@]}" whoami >/dev/null; then
-  echo "Wrangler is not authenticated. Run: npx wrangler login" >&2
+wrangler_version="$("${WRANGLER[@]}" --version | tr -d '[:space:]')"
+if [[ "$wrangler_version" != "4.177.0" ]]; then
+  echo "This deploy script is verified against Wrangler 4.177.0; found ${wrangler_version}." >&2
+  echo "Run npm install in cloudflare/ so npx uses the version pinned in package.json." >&2
   exit 1
 fi
 
+echo "Checking Wrangler authentication..."
+if ! "${WRANGLER[@]}" whoami >/dev/null; then
+  echo "Wrangler is not authenticated. Run: npx wrangler login" >&2
+  echo "For headless deploys, set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID." >&2
+  exit 1
+fi
+
+lookup_db_id() {
+  local list_json
+  list_json="$("${WRANGLER[@]}" d1 list --json)"
+  printf '%s' "$list_json" | python3 "$ROOT/scripts/d1-id.py"
+}
+
 echo "Creating or reusing D1 database '$DB_NAME'..."
-LIST_JSON="$("${WRANGLER[@]}" d1 list --json)"
-DB_ID="$(LIST_JSON="$LIST_JSON" python3 - <<'PY'
-import json, os
-rows = json.loads(os.environ["LIST_JSON"])
-for row in rows:
-    name = row.get("name") or row.get("database_name")
-    if name == "rollcall":
-        print(row.get("uuid") or row.get("database_id") or "")
-        break
-PY
-)"
+DB_ID="$(lookup_db_id)"
 
 if [[ -z "$DB_ID" ]]; then
-  CREATE_OUT="$("${WRANGLER[@]}" d1 create "$DB_NAME" --json || true)"
-  if [[ -z "$CREATE_OUT" ]]; then
-    CREATE_OUT="$("${WRANGLER[@]}" d1 create "$DB_NAME")"
-  fi
-  DB_ID="$(CREATE_OUT="$CREATE_OUT" python3 - <<'PY'
-import json, os, re
-text = os.environ["CREATE_OUT"]
-try:
-    data = json.loads(text)
-    print(data.get("uuid") or data.get("database_id") or data.get("id") or "")
-except Exception:
-    match = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text)
-    print(match.group(0) if match else "")
-PY
-)"
+  # Do not pass --json: Wrangler 4.177.0 rejects it as an unknown argument.
+  # --update-config=false skips the prompt that would rewrite wrangler.jsonc.
+  "${WRANGLER[@]}" d1 create "$DB_NAME" --update-config=false
+  DB_ID="$(lookup_db_id)"
 fi
 
 if [[ -z "$DB_ID" ]]; then
@@ -83,14 +82,8 @@ if [[ -z "$DB_ID" ]]; then
   exit 1
 fi
 
-python3 - "$CONFIG" "$DB_ID" <<'PY'
-import pathlib, re, sys
-path = pathlib.Path(sys.argv[1])
-db_id = sys.argv[2]
-text = path.read_text()
-updated = re.sub(r'"database_id":\s*"[^"]+"', f'"database_id": "{db_id}"', text, count=1)
-path.write_text(updated)
-PY
+python3 "$ROOT/scripts/write-local-config.py" "$CONFIG_SRC" "$CONFIG_LOCAL" "$DB_ID"
+WRANGLER+=(--config "$CONFIG_LOCAL")
 
 echo "Applying D1 migrations..."
 "${WRANGLER[@]}" d1 migrations apply "$DB_NAME" --remote --force
@@ -161,4 +154,5 @@ else
   echo "Worker URL: see the Wrangler deploy output above, then append /mcp"
 fi
 echo "Keys file (mode 0600): $KEYS_FILE"
+echo "Local Wrangler config (gitignored): $CONFIG_LOCAL"
 echo "Keys were not printed. Copy them from that file into bot connector configs."

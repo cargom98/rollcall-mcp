@@ -19,3 +19,4 @@ __pycache__/
 /cloudflare/.mf/
 /cloudflare/*.keys
 /cloudflare/.migrate-*.sql
+/cloudflare/wrangler.local.jsonc
