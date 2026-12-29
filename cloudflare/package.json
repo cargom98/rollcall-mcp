@@ -1,0 +1,29 @@
+{
+  "name": "rollcall-cloudflare",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker remote MCP server for rollcall",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "eval": "tsx scripts/eval.ts",
+    "types": "wrangler types",
+    "deploy": "./deploy.sh",
+    "migrate": "./migrate.sh"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "agents": "^0.38.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261225.1",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0",
+    "yaml": "^2.9.1"
+  }
+}
