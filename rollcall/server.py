@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from . import admin_keys
 from . import validation as v
 from .storage import Store
 from .validation import DataClass, RollcallError, Routine, Status
@@ -35,9 +37,31 @@ def protect_logging() -> None:
 
 
 class RegistryServer(FastMCP):
+    _admin_db: Store | None = None
+
+    def _authorize(self, name: str, arguments: dict[str, Any]) -> None:
+        if self._admin_db is None:
+            return
+        target = ""
+        if (
+            name in {"get_agent", "approve_agent", "reject_agent", "retire_agent"}
+            and isinstance(arguments, dict)
+            and "agent_id" in arguments
+        ):
+            try:
+                candidate = v.agent_id(arguments["agent_id"])
+                self._admin_db.get(candidate)
+                target = candidate
+            except RollcallError:
+                pass
+        self._admin_db.authorize_admin_call(
+            self._admin_digest, name, startup_scope=self._admin_scope, target=target
+        )
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         error = None
         try:
+            self._authorize(name, arguments)
             tool = self._tool_manager.get_tool(name)
             if tool is None:
                 raise RollcallError("Unknown tool for this role.")
@@ -70,6 +94,11 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     if role not in ("agent", "admin"):
         raise RollcallError("Role must be agent or admin.")
     db = store if store is not None else Store()
+    digest = None
+    identity = None
+    if role == "admin":
+        digest = admin_keys.initial_digest(os.environ.get("ROLLCALL_ADMIN_KEY"))
+        identity = db.authenticate_admin(digest)
     instructions = (
         "Register each bot with its own platform ID and keep its inventory record current. "
         "Store account labels only, never credentials. New registrations require owner approval."
@@ -77,8 +106,14 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         else "Owner-only inventory administration for rollcall."
     )
     server = RegistryServer(f"rollcall-{role}", instructions=instructions, log_level="WARNING")
+    if identity is not None:
+        server._admin_db = db
+        server._admin_digest = digest
+        server._admin_scope = identity["scope"]
 
     def tool(fn):
+        if identity is not None and fn.__name__ not in admin_keys.allowed_tools(identity["scope"]):
+            return fn
         server.add_tool(fn)
         registered = server._tool_manager.get_tool(fn.__name__)
         registered.parameters["additionalProperties"] = False
@@ -176,17 +211,17 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         @tool
         def approve_agent(agent_id: str) -> dict[str, Any]:
             """Approve a bot and set its status to active."""
-            return db.set_status(agent_id, "active")
+            return db.set_status(agent_id, "active", admin_digest=digest)
 
         @tool
         def reject_agent(agent_id: str) -> dict[str, Any]:
             """Reject a bot so it is excluded from routing."""
-            return db.set_status(agent_id, "rejected")
+            return db.set_status(agent_id, "rejected", admin_digest=digest)
 
         @tool
         def retire_agent(agent_id: str) -> dict[str, Any]:
             """Retire a bot while retaining its record and audit history."""
-            return db.set_status(agent_id, "retired")
+            return db.set_status(agent_id, "retired", admin_digest=digest)
 
         @tool
         def find_overlaps(threshold: float = 0.5) -> dict[str, Any]:

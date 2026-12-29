@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import admin_keys
+from .admin_keys import AdminKeys
 from . import validation as v
 from .similarity import blast, blast_weights, overlaps, route
 from .validation import RollcallError
@@ -48,6 +50,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
     changes TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_log_agent ON audit_log(agent_id, id);
+CREATE TABLE IF NOT EXISTS admin_keys (
+    label TEXT PRIMARY KEY NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('read', 'manage')),
+    key_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS usage (
     agent_id TEXT NOT NULL REFERENCES agents(agent_id),
     connector TEXT NOT NULL,
@@ -132,7 +142,7 @@ def _make_parents(parent: Path) -> None:
             pass
 
 
-class Store:
+class Store(AdminKeys):
     def __init__(
         self,
         path: str | Path | None = None,
@@ -361,12 +371,18 @@ class Store:
             ).fetchone()
             return dict(row)
 
-    def set_status(self, aid: str, status: str) -> dict[str, Any]:
+    def set_status(self, aid: str, status: str, *, admin_digest: str | None = None) -> dict[str, Any]:
         aid = v.agent_id(aid)
         if status not in ("active", "rejected", "retired"):
             raise RollcallError("Invalid admin status.")
         action = {"active": "approve", "rejected": "reject", "retired": "retire"}[status]
         with self.transaction(write=True) as conn:
+            if admin_digest is not None:
+                match, error = admin_keys.verify(conn, admin_digest)
+                if error:
+                    raise RollcallError(error)
+                if match["scope"] != "manage":
+                    raise RollcallError("This admin key does not permit this tool.")
             return self._apply(conn, self._get(conn, aid), {"status": status}, "admin", action)
 
     def get(self, aid: str) -> dict[str, Any]:

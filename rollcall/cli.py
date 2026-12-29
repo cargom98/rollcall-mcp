@@ -29,6 +29,14 @@ def parser() -> argparse.ArgumentParser:
     listing.add_argument("--section")
     export = sub.add_parser("export", help="Export the full inventory to stdout.")
     export.add_argument("--format", choices=("md", "json"), default="json")
+    keys = sub.add_parser("admin-key", help="Create, list, or revoke admin keys (owner shell only).")
+    key_sub = keys.add_subparsers(dest="key_command", required=True)
+    create = key_sub.add_parser("create", help="Create a key and print it once to stdout.")
+    create.add_argument("--label", required=True)
+    create.add_argument("--scope", choices=("read", "manage"), required=True)
+    key_sub.add_parser("list", help="List key labels, scopes, and dates.")
+    revoke = key_sub.add_parser("revoke", help="Revoke a key by label.")
+    revoke.add_argument("--label", required=True)
     return p
 
 
@@ -57,6 +65,21 @@ def main(argv: list[str] | None = None) -> int:
                 print("AGENT_ID\tSTATUS\tSECTION\tNAME\tOWNER")
                 for a in agents:
                     print("\t".join(a[k] for k in ("agent_id", "status", "section", "name", "owner")))
+        elif args.command == "admin-key":
+            if args.key_command == "create":
+                print(store.create_admin_key(args.label, args.scope))
+            elif args.key_command == "list":
+                keys = store.list_admin_keys()
+                if not keys:
+                    print("No admin keys.")
+                else:
+                    columns = ("label", "scope", "created_at", "last_used_at", "revoked_at")
+                    print("\t".join(("LABEL", "SCOPE", "CREATED_AT", "LAST_USED_AT", "REVOKED_AT")))
+                    for k in keys:
+                        print("\t".join(k[c] or "-" for c in columns))
+            elif args.key_command == "revoke":
+                store.revoke_admin_key(args.label)
+                print("Admin key revoked.")
         elif args.command == "export":
             output = store.export(args.format)
             print(output, end='' if output.endswith(chr(10)) else chr(10))

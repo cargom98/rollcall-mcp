@@ -7,6 +7,8 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from rollcall.storage import Store
+
 AGENT_TOOLS = {
     "register_agent", "update_agent", "heartbeat", "report_usage",
     "who_handles", "get_my_record",
@@ -32,10 +34,13 @@ def error_text(result):
 @asynccontextmanager
 async def connect(role, db_path, errlog):
     executable = Path(sys.executable).parent / "rollcall"
+    env = {"ROLLCALL_DB": str(db_path)}
+    if role == "admin":
+        env["ROLLCALL_ADMIN_KEY"] = Store(db_path).create_admin_key("e2e-manager", "manage")
     params = StdioServerParameters(
         command=str(executable),
         args=["serve", "--role", role],
-        env={"ROLLCALL_DB": str(db_path)},
+        env=env,
     )
     async with stdio_client(params, errlog=errlog) as (read, write):
         async with ClientSession(read, write) as session:
