@@ -3,7 +3,7 @@
   "name": "rollcall",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-29",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
   "observability": {
@@ -21,8 +21,38 @@
       "migrations_dir": "migrations"
     }
   ],
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "UNAUTH_RATE_LIMITER",
+      "namespace_id": "7101",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "IP_RATE_LIMITER",
+      "namespace_id": "7102",
+      "simple": { "limit": 300, "period": 60 }
+    },
+    {
+      "name": "CREDENTIAL_RATE_LIMITER",
+      "namespace_id": "7103",
+      "simple": { "limit": 300, "period": 60 }
+    }
+  ],
   "vars": {
-    "ROLLCALL_STALE_DAYS": "14"
+    "ROLLCALL_STALE_DAYS": "14",
+    "ALLOW_STATIC_KEYS": "true",
+    "STATIC_ADMIN_SCOPE": "manage",
+    "OWNER_AUTH_MODE": "github",
+    "OWNER_GITHUB_LOGINS": "",
+    "OWNER_EMAILS": "",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
   },
   "secrets": {
     "required": ["CONNECTOR_KEY", "ADMIN_KEY"]

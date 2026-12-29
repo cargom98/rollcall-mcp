@@ -1,3 +1,8 @@
 # Copy to .dev.vars for `wrangler dev`. Never commit real keys.
 CONNECTOR_KEY=replace-with-a-local-connector-key
 ADMIN_KEY=replace-with-a-local-admin-key
+# Optional read-only static admin key.
+# ADMIN_READ_KEY=replace-with-a-local-admin-read-key
+SESSION_SECRET=replace-with-a-long-random-session-secret
+GITHUB_CLIENT_ID=replace-with-github-oauth-client-id
+GITHUB_CLIENT_SECRET=replace-with-github-oauth-client-secret

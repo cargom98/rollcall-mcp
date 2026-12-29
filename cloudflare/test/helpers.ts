@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 
 export const CONNECTOR = "test-connector-key-value-not-a-real-secret";
 export const ADMIN = "test-admin-key-value-not-a-real-secret-xx";
+export const ADMIN_READ = "test-admin-read-key-value-not-a-real-secret";
 
 export async function resetDb(): Promise<void> {
   await reset();

@@ -19,7 +19,7 @@ for arg in "$@"; do
     --rotate) ROTATE=1 ;;
     -h|--help)
       echo "Usage: ./deploy.sh [--rotate]"
-      echo "Creates or reuses D1, migrates, sets CONNECTOR_KEY and ADMIN_KEY if needed, deploys."
+      echo "Creates or reuses D1 and OAuth KV, migrates, sets secrets if needed, deploys."
       exit 0
       ;;
     *)
@@ -82,7 +82,33 @@ if [[ -z "$DB_ID" ]]; then
   exit 1
 fi
 
-python3 "$ROOT/scripts/write-local-config.py" "$CONFIG_SRC" "$CONFIG_LOCAL" "$DB_ID"
+lookup_kv_id() {
+  local list_json
+  list_json="$("${WRANGLER[@]}" kv namespace list)"
+  printf '%s' "$list_json" | python3 "$ROOT/scripts/kv-id.py"
+}
+
+echo "Creating or reusing KV namespace 'rollcall-oauth'..."
+KV_ID="$(lookup_kv_id)"
+if [[ -z "$KV_ID" ]]; then
+  "${WRANGLER[@]}" kv namespace create rollcall-oauth --update-config=false
+  KV_ID="$(lookup_kv_id)"
+fi
+if [[ -z "$KV_ID" ]]; then
+  echo "Could not determine the OAuth KV namespace id." >&2
+  exit 1
+fi
+
+OWNER_LOGINS="${OWNER_GITHUB_LOGINS:-}"
+if [[ -z "$OWNER_LOGINS" && -t 0 ]]; then
+  read -r -p "GitHub logins allowed to authorize rollcall (comma-separated): " OWNER_LOGINS
+fi
+OVERRIDES="$(python3 -c 'import json,os; print(json.dumps({k: os.environ[k] for k in ("OWNER_GITHUB_LOGINS","OWNER_AUTH_MODE","ALLOW_STATIC_KEYS","STATIC_ADMIN_SCOPE","OWNER_EMAILS","ACCESS_TEAM_DOMAIN","ACCESS_AUD") if os.environ.get(k)}))')"
+if [[ -n "$OWNER_LOGINS" ]]; then
+  OVERRIDES="$(OWNER_GITHUB_LOGINS="$OWNER_LOGINS" python3 -c 'import json,os,sys; data=json.loads(sys.argv[1]); data["OWNER_GITHUB_LOGINS"]=os.environ["OWNER_GITHUB_LOGINS"]; print(json.dumps(data))' "$OVERRIDES")"
+fi
+
+python3 "$ROOT/scripts/write-local-config.py" "$CONFIG_SRC" "$CONFIG_LOCAL" "$DB_ID" "$KV_ID" "$OVERRIDES"
 WRANGLER+=(--config "$CONFIG_LOCAL")
 
 echo "Applying D1 migrations..."
@@ -132,11 +158,43 @@ if [[ "$NEED_ADMIN" -eq 1 ]]; then
   printf '%s' "$ADMIN_KEY" | "${WRANGLER[@]}" secret put ADMIN_KEY >/dev/null
 fi
 
+if [[ " $EXISTING " != *" SESSION_SECRET "* || -z "${SESSION_SECRET:-}" || "$ROTATE" -eq 1 ]]; then
+  if [[ "$ROTATE" -eq 1 || " $EXISTING " != *" SESSION_SECRET "* ]]; then
+    SESSION_SECRET="$(generate_key "rc_sess_")"
+    printf '%s' "$SESSION_SECRET" | "${WRANGLER[@]}" secret put SESSION_SECRET >/dev/null
+  fi
+fi
+
+put_secret_from_env_or_prompt() {
+  local name="$1"
+  local value="${!name:-}"
+  if [[ " $EXISTING " == *" $name "* && "$ROTATE" -eq 0 && -z "$value" ]]; then
+    return 0
+  fi
+  if [[ -z "$value" && -t 0 ]]; then
+    read -r -s -p "$name: " value
+    echo >&2
+  fi
+  if [[ -z "$value" ]]; then
+    echo "$name is not set. OAuth authorize stays unavailable until you run: printf '%s' \"\$$name\" | npx wrangler secret put $name --config wrangler.local.jsonc" >&2
+    return 0
+  fi
+  printf '%s' "$value" | "${WRANGLER[@]}" secret put "$name" >/dev/null
+}
+
+put_secret_from_env_or_prompt GITHUB_CLIENT_ID
+put_secret_from_env_or_prompt GITHUB_CLIENT_SECRET
+
+if [[ -n "${ADMIN_READ_KEY:-}" ]]; then
+  printf '%s' "$ADMIN_READ_KEY" | "${WRANGLER[@]}" secret put ADMIN_READ_KEY >/dev/null
+fi
+
 TMP_KEYS="$(mktemp "$KEYS_DIR/cloudflare-keys.XXXXXX")"
 chmod 600 "$TMP_KEYS"
 cat > "$TMP_KEYS" <<EOF
 CONNECTOR_KEY=${CONNECTOR_KEY}
 ADMIN_KEY=${ADMIN_KEY}
+SESSION_SECRET=${SESSION_SECRET}
 EOF
 mv "$TMP_KEYS" "$KEYS_FILE"
 chmod 600 "$KEYS_FILE"

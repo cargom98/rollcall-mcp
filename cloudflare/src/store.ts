@@ -112,14 +112,24 @@ export class Store {
     return this.get(old.agent_id);
   }
 
-  async register(aid: string, fields: Record<string, unknown>, actor: Role = "connector"): Promise<Record<string, unknown>> {
+  async register(
+    aid: string,
+    fields: Record<string, unknown>,
+    actor: Role = "connector",
+    lockActive = false,
+  ): Promise<Record<string, unknown>> {
     const id = v.agentId(aid);
+    if ("status" in fields) throw new RollcallError("status: only the owner can change status.");
     const data = v.profileFields(fields);
     const missing = v.REQUIRED_FIELDS.filter((k) => !(k in data));
     if (missing.length) throw new RollcallError(`Missing required fields: ${missing.join(", ")}.`);
     const existing = await this.db.prepare("SELECT 1 FROM agents WHERE agent_id = ?").bind(id).first();
     if (existing) {
-      const record = await this.apply(await this.get(id), data, actor, "register_update");
+      const current = await this.get(id);
+      if (lockActive && current.status === "active") {
+        return this.queueChange(current, data, actor, "register_update");
+      }
+      const record = await this.apply(current, data, actor, "register_update");
       return { created: false, agent: record, quality_hints: qualityHints(record) };
     }
     const stamp = this.stamp();
@@ -157,12 +167,126 @@ export class Store {
     return { created: true, agent: stored, quality_hints: qualityHints(stored) };
   }
 
-  async update(aid: string, fields: Record<string, unknown>, actor: Role = "connector"): Promise<Record<string, unknown>> {
+  async update(
+    aid: string,
+    fields: Record<string, unknown>,
+    actor: Role = "connector",
+    lockActive = false,
+  ): Promise<Record<string, unknown>> {
     const id = v.agentId(aid);
+    if ("status" in fields) throw new RollcallError("status: only the owner can change status.");
     const data = v.profileFields(fields);
     if (!Object.keys(data).length) throw new RollcallError("Provide at least one field to update.");
-    const record = await this.apply(await this.get(id), data, actor, "update");
+    const current = await this.get(id);
+    if (lockActive && current.status === "active") {
+      return this.queueChange(current, data, actor, "update");
+    }
+    const record = await this.apply(current, data, actor, "update");
     return { ...record, quality_hints: qualityHints(record) };
+  }
+
+  private diff(old: AgentRecord, fields: Record<string, unknown>): Record<string, { old: unknown; new: unknown }> {
+    const changes: Record<string, { old: unknown; new: unknown }> = {};
+    for (const [k, value] of Object.entries(fields)) {
+      if (JSON.stringify((old as Record<string, unknown>)[k]) !== JSON.stringify(value)) {
+        changes[k] = { old: (old as Record<string, unknown>)[k], new: value };
+      }
+    }
+    return changes;
+  }
+
+  async queueChange(
+    old: AgentRecord,
+    fields: Record<string, unknown>,
+    actor: Role,
+    action: string,
+  ): Promise<Record<string, unknown>> {
+    const changes = this.diff(old, fields);
+    if (!Object.keys(changes).length) {
+      return { queued: false, agent: old, quality_hints: qualityHints(old) };
+    }
+    const stamp = this.stamp();
+    await this.db
+      .prepare(
+        "UPDATE pending_agent_changes SET status = 'superseded', resolved_at = ?, resolved_by = ? WHERE agent_id = ? AND status = 'pending'",
+      )
+      .bind(stamp, actor, old.agent_id)
+      .run();
+    const inserted = await this.db
+      .prepare(
+        `INSERT INTO pending_agent_changes(agent_id, requested_by, changes, proposed, created_at, status)
+         VALUES (?, ?, ?, ?, ?, 'pending')`,
+      )
+      .bind(old.agent_id, actor, dump(changes), dump(fields), stamp)
+      .run();
+    await this.audit(actor, old.agent_id, "queue_change", { action, changes });
+    return {
+      queued: true,
+      change_id: inserted.meta.last_row_id,
+      agent_id: old.agent_id,
+      status: old.status,
+      changes,
+    };
+  }
+
+  async listPendingChanges(status = "pending"): Promise<Record<string, unknown>[]> {
+    const wanted = v.choice(status, "status", ["pending", "approved", "rejected", "superseded"]);
+    const rows = await this.db
+      .prepare(
+        "SELECT id, agent_id, requested_by, changes, proposed, created_at, status, resolved_at, resolved_by FROM pending_agent_changes WHERE status = ? ORDER BY id",
+      )
+      .bind(wanted)
+      .all<{
+        id: number;
+        agent_id: string;
+        requested_by: string;
+        changes: string;
+        proposed: string;
+        created_at: string;
+        status: string;
+        resolved_at: string | null;
+        resolved_by: string | null;
+      }>();
+    return (rows.results ?? []).map((row) => ({
+      ...row,
+      changes: JSON.parse(row.changes),
+      proposed: JSON.parse(row.proposed),
+    }));
+  }
+
+  async resolvePendingChange(changeId: number, decision: "approved" | "rejected"): Promise<Record<string, unknown>> {
+    const row = await this.db
+      .prepare("SELECT * FROM pending_agent_changes WHERE id = ?")
+      .bind(changeId)
+      .first<{
+        id: number;
+        agent_id: string;
+        changes: string;
+        proposed: string;
+        status: string;
+      }>();
+    if (!row) throw new RollcallError("Pending change was not found.");
+    if (row.status !== "pending") throw new RollcallError("Pending change is already resolved.");
+    const stamp = this.stamp();
+    if (decision === "rejected") {
+      await this.db
+        .prepare(
+          "UPDATE pending_agent_changes SET status = 'rejected', resolved_at = ?, resolved_by = 'admin' WHERE id = ?",
+        )
+        .bind(stamp, changeId)
+        .run();
+      await this.audit("admin", row.agent_id, "reject_change", { change_id: changeId, changes: JSON.parse(row.changes) });
+      return { change_id: changeId, status: "rejected", agent_id: row.agent_id };
+    }
+    const proposed = JSON.parse(row.proposed) as Record<string, unknown>;
+    const record = await this.apply(await this.get(row.agent_id), proposed, "admin", "approve_change");
+    await this.db
+      .prepare(
+        "UPDATE pending_agent_changes SET status = 'approved', resolved_at = ?, resolved_by = 'admin' WHERE id = ?",
+      )
+      .bind(stamp, changeId)
+      .run();
+    return { change_id: changeId, status: "approved", agent: record };
   }
 
   async heartbeat(aid: string, actor: Role = "connector"): Promise<Record<string, unknown>> {
@@ -570,7 +694,7 @@ export class Store {
     for (const row of rows.results ?? []) {
       const key = row.connector.toLowerCase();
       const item = connectors.get(key) ?? {
-        connector: row.connector, ok: 0, errors: 0, error_kinds: {}, bots: new Map(),
+        connector: row.connector, ok: 0, errors: 0, error_kinds: {} as Record<string, number>, bots: new Map(),
       };
       const field = row.outcome === "error" ? "errors" : "ok";
       item[field] += row.count;

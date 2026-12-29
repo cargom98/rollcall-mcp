@@ -8,6 +8,13 @@ export type DataClass =
   | "business_confidential"
   | "credentials_access";
 export type Role = "connector" | "admin";
+export type Scope = "agent" | "admin:read" | "admin:manage";
+
+export type AuthProps = {
+  scope: Scope;
+  subject: string;
+  via: "oauth" | "static";
+};
 
 export type Routine = { name: string; schedule: string };
 
@@ -32,4 +39,3 @@ export type AgentRecord = {
   keywords: string[];
   does_not_handle: string[];
 };
-
