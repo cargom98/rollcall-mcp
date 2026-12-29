@@ -1,0 +1,236 @@
+"""Role-specific FastMCP servers."""
+from __future__ import annotations
+
+import logging
+import sqlite3
+from typing import Any, Literal
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+
+from . import validation as v
+from .storage import Store
+from .validation import DataClass, RollcallError, Routine, Status
+
+
+class SafeFormatter(logging.Formatter):
+    """Drop SDK log details, which may contain rejected input."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return f"rollcall: {record.levelname}: SDK event suppressed to protect request data"
+
+
+def protect_logging() -> None:
+    handler = logging.StreamHandler()  # stderr
+    handler.setFormatter(SafeFormatter())
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(logging.WARNING)
+    for name, logger in logging.Logger.manager.loggerDict.items():
+        if isinstance(logger, logging.Logger):
+            logger.handlers = []
+            logger.propagate = True
+            if name.startswith(("mcp", "FastMCP")):
+                logger.setLevel(logging.WARNING)
+
+
+class RegistryServer(FastMCP):
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        error = None
+        try:
+            tool = self._tool_manager.get_tool(name)
+            if tool is None:
+                raise RollcallError("Unknown tool for this role.")
+            allowed = set(tool.parameters.get("properties", {}))
+            v.check_keys(arguments, allowed)
+            required = tool.parameters.get("required", [])
+            missing = [key for key in required if key not in arguments]
+            if missing:
+                raise RollcallError(f"Missing required fields: {', '.join(missing)}.")
+            for key, value in arguments.items():
+                if value is None:
+                    raise RollcallError(f"{key}: null is not allowed; omit the field instead.")
+            # Invoke the application function directly so no implicit coercion or
+            # framework validation error can expose submitted values.
+            return tool.fn(**arguments)
+        except RollcallError as exc:
+            error = str(exc)
+        except sqlite3.Error:
+            error = "Database operation failed; retry later."
+        except Exception:
+            error = "Internal error while processing the request."
+        raise ToolError(error)
+
+
+def _supplied(fields: dict[str, Any]) -> dict[str, Any]:
+    return {k: value for k, value in fields.items() if value is not None}
+
+
+def create_server(role: str, store: Store | None = None) -> RegistryServer:
+    if role not in ("agent", "admin"):
+        raise RollcallError("Role must be agent or admin.")
+    db = store if store is not None else Store()
+    instructions = (
+        "Register each bot with its own platform ID and keep its inventory record current. "
+        "Store account labels only, never credentials. New registrations require owner approval."
+        if role == "agent"
+        else "Owner-only inventory administration for rollcall."
+    )
+    server = RegistryServer(f"rollcall-{role}", instructions=instructions, log_level="WARNING")
+
+    def tool(fn):
+        server.add_tool(fn)
+        registered = server._tool_manager.get_tool(fn.__name__)
+        registered.parameters["additionalProperties"] = False
+        for key, schema in registered.parameters.get("properties", {}).items():
+            if "anyOf" in schema:
+                non_null = [o for o in schema["anyOf"] if o.get("type") != "null"]
+                if len(non_null) == 1:
+                    del schema["anyOf"]
+                    schema.update(non_null[0])
+                if "default" in schema and schema["default"] is None:
+                    del schema["default"]
+            _limit_schema(schema, v.TEXT_LIMITS.get(key, 0), key)
+        return fn
+
+    if role == "agent":
+        @tool
+        def register_agent(
+            agent_id: str,
+            name: str,
+            purpose: str,
+            owner: str,
+            section: str,
+            connectors: list[str] | None = None,
+            accounts: list[str] | None = None,
+            routines: list[Routine] | None = None,
+            data_classes: list[DataClass] | None = None,
+            can_send_external: bool | None = None,
+            can_spend: bool | None = None,
+            review_by: str | None = None,
+        ) -> dict[str, Any]:
+            """Register a bot as pending owner approval. Re-registering updates supplied fields and keeps status. Use account labels only, never credentials."""
+            fields = dict(
+                name=name, purpose=purpose, owner=owner, section=section,
+                connectors=connectors, accounts=accounts, routines=routines,
+                data_classes=data_classes, can_send_external=can_send_external,
+                can_spend=can_spend, review_by=review_by,
+            )
+            return db.register(agent_id, _supplied(fields))
+
+        @tool
+        def update_agent(
+            agent_id: str,
+            name: str | None = None,
+            purpose: str | None = None,
+            owner: str | None = None,
+            section: str | None = None,
+            connectors: list[str] | None = None,
+            accounts: list[str] | None = None,
+            routines: list[Routine] | None = None,
+            data_classes: list[DataClass] | None = None,
+            can_send_external: bool | None = None,
+            can_spend: bool | None = None,
+            review_by: str | None = None,
+        ) -> dict[str, Any]:
+            """Partially update a registered bot. Supplied lists replace existing lists. Status can only be changed by the owner."""
+            fields = dict(
+                name=name, purpose=purpose, owner=owner, section=section,
+                connectors=connectors, accounts=accounts, routines=routines,
+                data_classes=data_classes, can_send_external=can_send_external,
+                can_spend=can_spend, review_by=review_by,
+            )
+            return db.update(agent_id, _supplied(fields))
+
+        @tool
+        def heartbeat(agent_id: str) -> dict[str, Any]:
+            """Record that a registered bot is still active."""
+            return db.heartbeat(agent_id)
+
+        @tool
+        def report_usage(agent_id: str, connector: str, tool: str, count: int = 1) -> dict[str, Any]:
+            """Add connector and tool usage counts. Do not include tool arguments or results."""
+            return db.report_usage(agent_id, connector, tool, count)
+
+        @tool
+        def who_handles(request: str) -> dict[str, Any]:
+            """Find up to three active bots matching a request. Check this before creating a new bot."""
+            return db.who_handles(request)
+
+        @tool
+        def get_my_record(agent_id: str) -> dict[str, Any]:
+            """Read the inventory record for the given bot ID."""
+            return db.get(agent_id)
+
+    else:
+        @tool
+        def list_agents(status: Status | None = None, section: str | None = None) -> dict[str, Any]:
+            """List the full inventory, optionally filtered by status and section."""
+            return {"agents": db.list_agents(status=status, section=section)}
+
+        @tool
+        def get_agent(agent_id: str) -> dict[str, Any]:
+            """Read a bot record, its reported usage, and its 100 most recent audit entries."""
+            return db.detail(agent_id)
+
+        @tool
+        def approve_agent(agent_id: str) -> dict[str, Any]:
+            """Approve a bot and set its status to active."""
+            return db.set_status(agent_id, "active")
+
+        @tool
+        def reject_agent(agent_id: str) -> dict[str, Any]:
+            """Reject a bot so it is excluded from routing."""
+            return db.set_status(agent_id, "rejected")
+
+        @tool
+        def retire_agent(agent_id: str) -> dict[str, Any]:
+            """Retire a bot while retaining its record and audit history."""
+            return db.set_status(agent_id, "retired")
+
+        @tool
+        def find_overlaps(threshold: float = 0.5) -> dict[str, Any]:
+            """Find active or pending bots with overlapping purposes and access. Score = 0.7 * purpose cosine + 0.3 * access Jaccard."""
+            return db.find_overlaps(threshold)
+
+        @tool
+        def access_vs_use(days: int = 30) -> dict[str, Any]:
+            """Flag declared connectors without recent reported usage and recent usage of undeclared connectors."""
+            return db.access_vs_use(days)
+
+        @tool
+        def stale_agents(days: int = 14) -> dict[str, Any]:
+            """Find non-retired bots with an old heartbeat or a past review date."""
+            return db.stale_agents(days)
+
+        @tool
+        def blast_radius() -> dict[str, Any]:
+            """Score active and pending bots from 0 to 100 using documented data, sending, spending, and connector weights."""
+            return db.blast_radius()
+
+        @tool
+        def export_inventory(format: Literal["md", "json"] = "json") -> dict[str, Any]:
+            """Export the full inventory as Markdown or JSON."""
+            return {"format": format, "content": db.export(format)}
+
+    return server
+
+
+def _limit_schema(schema: dict[str, Any], limit: int, key: str) -> None:
+    if schema.get("type") == "string" and limit:
+        schema["maxLength"] = limit
+        schema["minLength"] = 1
+    elif schema.get("type") == "array":
+        schema["maxItems"] = v.MAX_DATA_CLASSES if key == "data_classes" else v.MAX_ITEMS
+        if limit and schema.get("items", {}).get("type") == "string":
+            schema["items"]["maxLength"] = limit
+    elif schema.get("type") == "integer":
+        if key == "count":
+            schema.update(minimum=1, maximum=v.MAX_COUNT)
+        elif key == "days":
+            schema.update(minimum=1, maximum=v.MAX_DAYS)
+    elif schema.get("type") == "number" and key == "threshold":
+        schema.update(minimum=0, maximum=1)
+
+
+__all__ = ["create_server", "protect_logging"]
