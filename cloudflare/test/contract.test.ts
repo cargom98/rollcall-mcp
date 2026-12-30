@@ -16,7 +16,7 @@ type Step = {
 type Contract = {
   tools_list: Record<Scope, { count: number; tools: string[] }>;
   tools: Record<string, { scopes: Scope[]; required: string[] }>;
-  scenarios: { name: string; steps: Step[] }[];
+  scenarios: { name: string; bind_admin?: string; steps: Step[] }[];
 };
 
 const KEYS: Record<Scope, string> = {
@@ -77,23 +77,43 @@ describe("shared contract", () => {
 
   for (const scenario of contract.scenarios) {
     it(scenario.name, async () => {
-      const saved: Record<string, unknown> = {};
-      for (const step of scenario.steps) {
-        const args = resolve(step.args ?? {}, saved) as Record<string, unknown>;
-        const payload = toolPayload(await callTool(KEYS[step.scope], step.tool, args));
-        const expectError = Boolean(step.expect?.error);
-        if (expectError) {
-          expect(payload.isError).toBe(true);
-          continue;
+      const original = {
+        ids: env.ADMIN_AGENT_IDS,
+        admin: env.ADMIN_KEY_AGENT_ID,
+        read: env.ADMIN_READ_KEY_AGENT_ID,
+      };
+      if (scenario.bind_admin) {
+        env.ADMIN_AGENT_IDS = scenario.bind_admin;
+        env.ADMIN_KEY_AGENT_ID = scenario.bind_admin;
+        env.ADMIN_READ_KEY_AGENT_ID = scenario.bind_admin;
+      } else {
+        env.ADMIN_AGENT_IDS = "";
+        env.ADMIN_KEY_AGENT_ID = "";
+        env.ADMIN_READ_KEY_AGENT_ID = "";
+      }
+      try {
+        const saved: Record<string, unknown> = {};
+        for (const step of scenario.steps) {
+          const args = resolve(step.args ?? {}, saved) as Record<string, unknown>;
+          const payload = toolPayload(await callTool(KEYS[step.scope], step.tool, args));
+          const expectError = Boolean(step.expect?.error);
+          if (expectError) {
+            expect(payload.isError).toBe(true);
+            continue;
+          }
+          expect(payload.isError).toBeFalsy();
+          for (const [key, wanted] of Object.entries(step.expect ?? {})) {
+            if (key === "error") continue;
+            expect(lookup(payload.data, key)).toEqual(resolve(wanted, saved));
+          }
+          for (const [key, field] of Object.entries(step.save ?? {})) {
+            saved[key] = (payload.data as Record<string, unknown>)[field];
+          }
         }
-        expect(payload.isError).toBeFalsy();
-        for (const [key, wanted] of Object.entries(step.expect ?? {})) {
-          if (key === "error") continue;
-          expect(lookup(payload.data, key)).toEqual(resolve(wanted, saved));
-        }
-        for (const [key, field] of Object.entries(step.save ?? {})) {
-          saved[key] = (payload.data as Record<string, unknown>)[field];
-        }
+      } finally {
+        env.ADMIN_AGENT_IDS = original.ids;
+        env.ADMIN_KEY_AGENT_ID = original.admin;
+        env.ADMIN_READ_KEY_AGENT_ID = original.read;
       }
     });
   }

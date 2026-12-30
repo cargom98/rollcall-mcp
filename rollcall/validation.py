@@ -36,6 +36,9 @@ TEXT_LIMITS = {
     "does_not_handle": 300,
     "error_kind": 120,
     "outcome": 16,
+    "caller_agent_id": 128,
+    "change_id": 128,
+    "admin_agent_id": 128,
 }
 MAX_ITEMS = 50
 MAX_DATA_CLASSES = 7
@@ -132,8 +135,13 @@ SECRET_COMPACT = (
 )
 KNOWN_FIELDS = set(TEXT_LIMITS) | set(PROFILE_FIELDS) | {
     "agent_id", "count", "days", "threshold", "status", "format",
-    "outcome", "error_kind", "change_id", "caller_agent_id",
+    "outcome", "error_kind", "change_id", "caller_agent_id", "admin_agent_id",
 }
+# Identifier fields are validated as ids, never with the free-text secret heuristic.
+ID_FIELDS = frozenset({
+    "agent_id", "caller_agent_id", "change_id", "admin_agent_id",
+})
+AGENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 
 
 def is_secret_field(name: str) -> bool:
@@ -179,6 +187,29 @@ def _random_chunk(chunk: str) -> bool:
         # Long numeric strings can be recovery codes or payment data.
         return True
     return False
+
+
+def is_id_field(name: str) -> bool:
+    return name in ID_FIELDS or (name in KNOWN_FIELDS and name.endswith("_id"))
+
+
+def validate_id_value(value: str, field: str) -> None:
+    """Accept UUIDs and the existing agent_id format; bound length. No secret heuristic."""
+    text_value = value.strip()
+    if field == "change_id":
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", text_value) or int(text_value) > 1_000_000_000:
+            raise RollcallError(f"{field}: must be a positive integer id.")
+        return
+    limit = TEXT_LIMITS.get(field, 128)
+    if not text_value:
+        raise RollcallError(f"{field}: must not be empty.")
+    if len(text_value) > limit:
+        raise RollcallError(f"{field}: maximum length is {limit} characters.")
+    if UUID_RE.fullmatch(text_value) or AGENT_ID_RE.fullmatch(text_value):
+        return
+    raise RollcallError(
+        f"{field}: use letters, digits, dots, underscores, colons, or hyphens, starting with a letter or digit."
+    )
 
 
 def looks_like_secret(value: str, *, allow_uuid: bool = False) -> bool:
@@ -240,13 +271,17 @@ def screen(value: Any, field: str = "input") -> None:
                 cleaned = "".join(
                     c for c in v if unicodedata.category(c) not in {"Cf", "Cs"}
                 )
-                if looks_like_secret(cleaned, allow_uuid=label == "agent_id") or looks_like_secret(
+                if is_id_field(label):
+                    validate_id_value(cleaned, label)
+                elif looks_like_secret(cleaned, allow_uuid=label == "agent_id") or looks_like_secret(
                     "".join(c if unicodedata.category(c) != "Cc" else " " for c in cleaned),
                     allow_uuid=label == "agent_id",
                 ):
                     raise RollcallError(f"{label}: possible secret rejected. Store labels only.")
                 raise RollcallError(f"{label}: control characters and line breaks are not allowed.")
-            if looks_like_secret(v, allow_uuid=label == "agent_id"):
+            if is_id_field(label):
+                validate_id_value(v, label)
+            elif looks_like_secret(v, allow_uuid=label == "agent_id"):
                 raise RollcallError(f"{label}: possible secret rejected. Store labels only.")
         elif isinstance(v, dict):
             for k, item in v.items():

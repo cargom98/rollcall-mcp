@@ -6,6 +6,7 @@
 - CI on Python 3.11: `constraints.txt` now pins the latest 3.11-compatible `numpy` and `rpds-py` (`2.4.6` and `2026.9.1`) and keeps `2.6.0` / `2026.12.2` on Python 3.12+. `requires-python` stays `>=3.11`.
 - CI and docs for the Cloudflare Worker: Node 20 is removed from the test matrix, `cloudflare/package.json` requires Node `>=22.19` (Wrangler 4.177 and undici 8.13), and the setup docs say Node.js 22.19 or later.
 - GitHub Actions updated to Node 24 majors: `actions/checkout@v7`, `actions/setup-python@v7`, and `actions/setup-node@v7`.
+- Admin binding with UUID bot ids: the free-text secret heuristic is no longer applied to id fields (`caller_agent_id`, `agent_id`, `change_id`, claim ids). Those values are validated as ids (UUID or the existing agent_id format, bounded length) in both the local Python server and the Cloudflare Worker.
 
 ## 0.5.0 (2026-12-29)
 
