@@ -52,7 +52,10 @@
     "OWNER_GITHUB_LOGINS": "",
     "OWNER_EMAILS": "",
     "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_AUD": "",
+    "ADMIN_AGENT_IDS": "",
+    "ADMIN_KEY_AGENT_ID": "",
+    "ADMIN_READ_KEY_AGENT_ID": ""
   },
   "secrets": {
     "required": ["CONNECTOR_KEY", "ADMIN_KEY"]

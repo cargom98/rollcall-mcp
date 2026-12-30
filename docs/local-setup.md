@@ -49,6 +49,7 @@ By default the SQLite database is `/workspace/rollcall-data/rollcall.db`. The em
 | `ROLLCALL_EMBEDDINGS` | `auto` | Set to `off` to force lexical matching. |
 | `ROLLCALL_STALE_DAYS` | `14` | Heartbeat age used by stale warnings. |
 | `ROLLCALL_ALLOW_MODEL_DOWNLOAD` | unset | Set to `1` to allow a download when a cached model is already present. |
+| `ADMIN_AGENT_IDS` | unset | Comma-separated admin bot ids. When set, admin tools require `caller_agent_id` and a key bound with `--agent-id`. |
 
 If you override `ROLLCALL_DB`, put it in a dedicated directory owned by the current user with permission `0700`. The default data directory is created as `0700` and the database files as `0600`.
 
@@ -67,12 +68,14 @@ Admin keys are created from the owner's shell. The create command prints the key
 ```sh
 ./venv/bin/rollcall admin-key create --label inventory-reader --scope read
 ./venv/bin/rollcall admin-key create --label inventory-manager --scope manage
+# When ADMIN_AGENT_IDS is set:
+# ./venv/bin/rollcall admin-key create --label inventory-manager --scope manage --agent-id <admin-bot-id>
 ./venv/bin/rollcall admin-key list
 ./venv/bin/rollcall admin-key revoke --label inventory-reader
 ```
 
-- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`
-- **manage**: all read tools plus `approve_agent`, `reject_agent`, and `retire_agent`
+- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`
+- **manage**: all agent tools, all read tools, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, and `reject_pending_change`
 
 Labels stay reserved after revocation. Use a new label for a replacement key. Copy the printed key into the admin connector config. Do not commit it.
 
@@ -147,9 +150,17 @@ These commands need shell access to the database. They do not need an admin key.
 ./venv/bin/rollcall export --format md
 ./venv/bin/rollcall eval
 ./venv/bin/rollcall eval --verbose
+./venv/bin/rollcall pending
+./venv/bin/rollcall pending --status approved
+./venv/bin/rollcall pending approve <change_id>
+./venv/bin/rollcall pending reject <change_id>
 ```
 
 `list --status` accepts `pending`, `active`, `rejected`, or `retired`. Exports go to stdout and contain the full inventory. Save them only to a private location, for example with `umask 077`.
+
+After a bot is active, agent `register_agent` and `update_agent` queue a pending change instead of applying it. `rollcall pending` lists those changes. Approve or reject them from the owner CLI or with a manage admin key. Heartbeats and usage reports still apply immediately. Local stdio has no rate limiting.
+
+Opening the database creates `pending_agent_changes` if it is missing. The upgrade does not drop or rewrite existing agent rows. Back up the database first if you want a restore point; see Backups below.
 
 `eval` scores `evals/routing.yaml` in a temporary database. It does not use the live inventory. `--file` points at another evaluation file.
 
@@ -169,6 +180,12 @@ cp -a /workspace/rollcall-data/rollcall.db \
 If WAL files are absent, copying `rollcall.db` is enough. Keep backups private: they contain the full inventory and admin-key hashes.
 
 To restore, stop the connectors, replace the database files, and start the connectors again.
+
+## Choosing your admin bot
+
+Pick one bot, or a short list, that is allowed to use admin tools. Put those ids in `ADMIN_AGENT_IDS`. Create each admin key with `--agent-id` matching one of those ids. Admin MCP calls must then send `caller_agent_id`.
+
+This binding stops accidental or misrouted admin use and writes an audit row when a call is refused. It does not isolate bots that share connectors and secrets. In hosts such as Grok Bot, any bot that can reach the admin credential could still present it with the right id. Keep the admin key in a connector only the admin bot or the owner can reach. OAuth on the Cloudflare Worker identifies the person, not the bot.
 
 ## Tests and routing eval
 

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: |
+          python -m venv venv
+          ./venv/bin/pip install -c constraints.txt -e '.[test]'
+      - name: Pytest
+        run: ./venv/bin/pytest -q
+      - name: Routing eval
+        run: |
+          ./venv/bin/python - <<'PY'
+          from rollcall.embeddings import available
+          from rollcall.evaluation import evaluate
+
+          results = evaluate()
+          hybrid = results.get("0.3.0 hybrid")
+          if hybrid is None:
+              print("SKIP hybrid eval: embedding model unavailable (download skipped or failed).")
+              print("Lexical modes still ran; the 0.933 hybrid floor was not applied.")
+          else:
+              top1 = hybrid["top1"]
+              print(f"hybrid top-1 {top1:.3f}")
+              if top1 < 0.933:
+                  raise SystemExit(f"hybrid top-1 {top1:.3f} is below the 0.933 floor")
+          if not available() and hybrid is None:
+              print("Marker: models that need downloads were skipped.")
+          PY
+
+  cloudflare:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["20", "22"]
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test

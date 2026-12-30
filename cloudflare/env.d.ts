@@ -1,14 +1,19 @@
 interface Env {
   TEST_MIGRATIONS: D1Migration[];
+  TEST_CONTRACT: string;
 }
 
 declare namespace Cloudflare {
   interface Env {
     TEST_MIGRATIONS: D1Migration[];
+    TEST_CONTRACT: string;
     GITHUB_CLIENT_ID?: string;
     GITHUB_CLIENT_SECRET?: string;
     SESSION_SECRET?: string;
     ADMIN_READ_KEY?: string;
+    ADMIN_AGENT_IDS?: string;
+    ADMIN_KEY_AGENT_ID?: string;
+    ADMIN_READ_KEY_AGENT_ID?: string;
     GITHUB_AUTHORIZE_URL?: string;
     GITHUB_TOKEN_URL?: string;
     GITHUB_API_URL?: string;
@@ -20,6 +25,9 @@ interface Env {
   GITHUB_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   ADMIN_READ_KEY?: string;
+  ADMIN_AGENT_IDS?: string;
+  ADMIN_KEY_AGENT_ID?: string;
+  ADMIN_READ_KEY_AGENT_ID?: string;
   GITHUB_AUTHORIZE_URL?: string;
   GITHUB_TOKEN_URL?: string;
   GITHUB_API_URL?: string;

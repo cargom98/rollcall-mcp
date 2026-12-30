@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS admin_keys (
     key_hash TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
     last_used_at TEXT,
-    revoked_at TEXT
+    revoked_at TEXT,
+    agent_id TEXT
 );
 CREATE TABLE IF NOT EXISTS usage (
     agent_id TEXT NOT NULL REFERENCES agents(agent_id),
@@ -105,6 +106,19 @@ BEFORE DELETE ON audit_log
 BEGIN
     SELECT RAISE(ABORT, 'audit_log is append-only');
 END;
+CREATE TABLE IF NOT EXISTS pending_agent_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+    requested_by TEXT NOT NULL,
+    changes TEXT NOT NULL,
+    proposed TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
+    resolved_at TEXT,
+    resolved_by TEXT
+);
+CREATE INDEX IF NOT EXISTS pending_agent_changes_status ON pending_agent_changes(status, id);
+CREATE INDEX IF NOT EXISTS pending_agent_changes_agent ON pending_agent_changes(agent_id, status);
 """
 
 AGENT_COLUMNS = (
@@ -119,11 +133,55 @@ AGENT_COLUMNS = (
 ADDED_AGENT_COLUMNS = ("example_requests", "keywords", "does_not_handle")
 
 
+PENDING_CHANGES_SQL = """
+CREATE TABLE IF NOT EXISTS pending_agent_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+    requested_by TEXT NOT NULL,
+    changes TEXT NOT NULL,
+    proposed TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
+    resolved_at TEXT,
+    resolved_by TEXT
+);
+CREATE INDEX IF NOT EXISTS pending_agent_changes_status ON pending_agent_changes(status, id);
+CREATE INDEX IF NOT EXISTS pending_agent_changes_agent ON pending_agent_changes(agent_id, status);
+"""
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     existing = {row[1] for row in conn.execute("PRAGMA table_info(agents)")}
     for column in ADDED_AGENT_COLUMNS:
         if column not in existing:
             conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'")
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "pending_agent_changes" not in tables:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pending_agent_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+                requested_by TEXT NOT NULL,
+                changes TEXT NOT NULL,
+                proposed TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
+                resolved_at TEXT,
+                resolved_by TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS pending_agent_changes_status ON pending_agent_changes(status, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS pending_agent_changes_agent ON pending_agent_changes(agent_id, status)"
+        )
+    if "admin_keys" in tables:
+        key_columns = {row[1] for row in conn.execute("PRAGMA table_info(admin_keys)")}
+        if "agent_id" not in key_columns:
+            conn.execute("ALTER TABLE admin_keys ADD COLUMN agent_id TEXT")
 
 
 def database_path() -> Path:
@@ -330,8 +388,56 @@ class Store(AdminKeys):
         self._audit(conn, stamp, actor, old["agent_id"], action, changes)
         return self._get(conn, old["agent_id"])
 
-    def register(self, aid: str, fields: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _diff(old: dict[str, Any], fields: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {
+            k: {"old": old[k], "new": value}
+            for k, value in fields.items()
+            if old[k] != value
+        }
+
+    def _queue_change(
+        self, conn, old: dict[str, Any], fields: dict[str, Any], actor: str, action: str
+    ) -> dict[str, Any]:
+        changes = self._diff(old, fields)
+        if not changes:
+            return {"queued": False, "agent": old, "quality_hints": quality_hints(old)}
+        stamp = self.stamp()
+        conn.execute(
+            """
+            UPDATE pending_agent_changes
+            SET status = 'superseded', resolved_at = ?, resolved_by = ?
+            WHERE agent_id = ? AND status = 'pending'
+            """,
+            (stamp, actor, old["agent_id"]),
+        )
+        cursor = conn.execute(
+            """
+            INSERT INTO pending_agent_changes(agent_id, requested_by, changes, proposed, created_at, status)
+            VALUES (?, ?, ?, ?, ?, 'pending')
+            """,
+            (old["agent_id"], actor, _dump(changes), _dump(fields), stamp),
+        )
+        self._audit(conn, stamp, actor, old["agent_id"], "queue_change", {"action": action, "changes": changes})
+        return {
+            "queued": True,
+            "change_id": cursor.lastrowid,
+            "agent_id": old["agent_id"],
+            "status": old["status"],
+            "changes": changes,
+        }
+
+    def register(
+        self,
+        aid: str,
+        fields: dict[str, Any],
+        *,
+        actor: str = "agent",
+        lock_active: bool = False,
+    ) -> dict[str, Any]:
         aid = v.agent_id(aid)
+        if "status" in fields:
+            raise RollcallError("status: only the owner can change status.")
         data = v.profile_fields(fields)
         missing = [k for k in v.REQUIRED_FIELDS if k not in data]
         if missing:
@@ -340,7 +446,9 @@ class Store(AdminKeys):
             row = conn.execute("SELECT 1 FROM agents WHERE agent_id = ?", (aid,)).fetchone()
             if row:
                 old = self._get(conn, aid)
-                record = self._apply(conn, old, data, "agent", "register_update")
+                if lock_active and old["status"] == "active":
+                    return self._queue_change(conn, old, data, actor, "register_update")
+                record = self._apply(conn, old, data, actor, "register_update")
                 return {"created": False, "agent": record, "quality_hints": quality_hints(record)}
 
             stamp = self.stamp()
@@ -372,26 +480,38 @@ class Store(AdminKeys):
                 [_encode(k, record[k]) for k in AGENT_COLUMNS],
             )
             self._audit(
-                conn, stamp, "agent", aid, "create",
+                conn, stamp, actor, aid, "create",
                 {k: {"old": None, "new": record[k]} for k in AGENT_COLUMNS},
             )
             record = self._get(conn, aid)
             return {"created": True, "agent": record, "quality_hints": quality_hints(record)}
 
-    def update(self, aid: str, fields: dict[str, Any]) -> dict[str, Any]:
+    def update(
+        self,
+        aid: str,
+        fields: dict[str, Any],
+        *,
+        actor: str = "agent",
+        lock_active: bool = False,
+    ) -> dict[str, Any]:
         aid = v.agent_id(aid)
+        if "status" in fields:
+            raise RollcallError("status: only the owner can change status.")
         data = v.profile_fields(fields)
         if not data:
             raise RollcallError("Provide at least one field to update.")
         with self.transaction(write=True) as conn:
-            record = self._apply(conn, self._get(conn, aid), data, "agent", "update")
+            current = self._get(conn, aid)
+            if lock_active and current["status"] == "active":
+                return self._queue_change(conn, current, data, actor, "update")
+            record = self._apply(conn, current, data, actor, "update")
             return {**record, "quality_hints": quality_hints(record)}
 
-    def heartbeat(self, aid: str) -> dict[str, Any]:
+    def heartbeat(self, aid: str, *, actor: str = "agent") -> dict[str, Any]:
         aid = v.agent_id(aid)
         with self.transaction(write=True) as conn:
             record = self._apply(
-                conn, self._get(conn, aid), {"last_heartbeat": self.stamp()}, "agent", "heartbeat"
+                conn, self._get(conn, aid), {"last_heartbeat": self.stamp()}, actor, "heartbeat"
             )
             return {
                 "agent_id": aid,
@@ -407,6 +527,8 @@ class Store(AdminKeys):
         count: int = 1,
         outcome: str | None = None,
         error_kind: str | None = None,
+        *,
+        actor: str = "agent",
     ) -> dict[str, Any]:
         aid = v.agent_id(aid)
         connector = v.text(connector, "connector")
@@ -440,7 +562,7 @@ class Store(AdminKeys):
                     (aid, connector, tool, count, outcome, error_kind, stamp),
                 )
                 self._audit(
-                    conn, stamp, "agent", aid, "report_usage",
+                    conn, stamp, actor, aid, "report_usage",
                     {"connector": connector, "tool": tool, "count": count,
                      "outcome": outcome, "error_kind": error_kind},
                 )
@@ -460,13 +582,82 @@ class Store(AdminKeys):
             raise RollcallError("Invalid admin status.")
         action = {"active": "approve", "rejected": "reject", "retired": "retire"}[status]
         with self.transaction(write=True) as conn:
-            if admin_digest is not None:
-                match, error = admin_keys.verify(conn, admin_digest)
-                if error:
-                    raise RollcallError(error)
-                if match["scope"] != "manage":
-                    raise RollcallError("This admin key does not permit this tool.")
+            self._require_manage(conn, admin_digest)
             return self._apply(conn, self._get(conn, aid), {"status": status}, "admin", action)
+
+    def _require_manage(self, conn, admin_digest: str | None) -> None:
+        if admin_digest is None:
+            return
+        match, error = admin_keys.verify(conn, admin_digest)
+        if error:
+            raise RollcallError(error)
+        if match["scope"] != "manage":
+            raise RollcallError("This admin key does not permit this tool.")
+
+    def list_pending_changes(self, status: str = "pending") -> list[dict[str, Any]]:
+        wanted = v.choice(status, "status", ("pending", "approved", "rejected", "superseded"))
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, agent_id, requested_by, changes, proposed, created_at, status, resolved_at, resolved_by
+                FROM pending_agent_changes WHERE status = ? ORDER BY id
+                """,
+                (wanted,),
+            )
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["changes"] = json.loads(item["changes"])
+                item["proposed"] = json.loads(item["proposed"])
+                result.append(item)
+            return result
+
+    def resolve_pending_change(
+        self,
+        change_id: int,
+        decision: str,
+        *,
+        admin_digest: str | None = None,
+    ) -> dict[str, Any]:
+        change_id = v.integer(change_id, "change_id", 1, 1_000_000_000)
+        if decision not in ("approved", "rejected"):
+            raise RollcallError("Invalid pending-change decision.")
+        with self.transaction(write=True) as conn:
+            self._require_manage(conn, admin_digest)
+            row = conn.execute(
+                "SELECT * FROM pending_agent_changes WHERE id = ?", (change_id,)
+            ).fetchone()
+            if row is None:
+                raise RollcallError("Pending change was not found.")
+            if row["status"] != "pending":
+                raise RollcallError("Pending change is already resolved.")
+            stamp = self.stamp()
+            changes = json.loads(row["changes"])
+            if decision == "rejected":
+                conn.execute(
+                    """
+                    UPDATE pending_agent_changes
+                    SET status = 'rejected', resolved_at = ?, resolved_by = 'admin'
+                    WHERE id = ?
+                    """,
+                    (stamp, change_id),
+                )
+                self._audit(
+                    conn, stamp, "admin", row["agent_id"], "reject_change",
+                    {"change_id": change_id, "changes": changes},
+                )
+                return {"change_id": change_id, "status": "rejected", "agent_id": row["agent_id"]}
+            proposed = json.loads(row["proposed"])
+            record = self._apply(conn, self._get(conn, row["agent_id"]), proposed, "admin", "approve_change")
+            conn.execute(
+                """
+                UPDATE pending_agent_changes
+                SET status = 'approved', resolved_at = ?, resolved_by = 'admin'
+                WHERE id = ?
+                """,
+                (stamp, change_id),
+            )
+            return {"change_id": change_id, "status": "approved", "agent": record}
 
     def get(self, aid: str) -> dict[str, Any]:
         aid = v.agent_id(aid)
@@ -500,7 +691,7 @@ class Store(AdminKeys):
                 [(model, h, embeddings.pack(vec), stamp) for h, vec in vectors.items()],
             )
 
-    def route_feedback(self, aid: str, request: str, outcome: str) -> dict[str, Any]:
+    def route_feedback(self, aid: str, request: str, outcome: str, *, actor: str = "agent") -> dict[str, Any]:
         aid = v.agent_id(aid)
         request = v.text(request, "request")
         outcome = v.choice(outcome, "outcome", ("mine", "not_mine", "partial"))
@@ -512,7 +703,7 @@ class Store(AdminKeys):
                 (aid, request, outcome, stamp),
             )
             self._audit(
-                conn, stamp, "agent", aid, "route_feedback",
+                conn, stamp, actor, aid, "route_feedback",
                 {"request": request, "outcome": outcome},
             )
             return {

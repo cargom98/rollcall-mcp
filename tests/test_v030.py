@@ -417,7 +417,8 @@ def test_stdio_v030_tools(store, db_path, tmp_path):
                 updated = payload(await agent.call_tool("update_agent", {
                     "agent_id": "linkedin", "purpose": "Drafts bilingual LinkedIn posts, visuals, and comment replies for Carlos.",
                 }))
-                assert "quality_hints" in updated
+                assert updated["queued"] is True
+                store.resolve_pending_change(updated["change_id"], "approved")
                 mine = payload(await agent.call_tool("get_my_record", {"agent_id": "linkedin"}))
                 assert "quality_hints" in mine and mine["does_not_handle"] == ["Facebook page posts"]
                 feedback = payload(await agent.call_tool("route_feedback", {

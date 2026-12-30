@@ -14,6 +14,7 @@ export type AuthProps = {
   scope: Scope;
   subject: string;
   via: "oauth" | "static";
+  adminAgentId?: string | null;
 };
 
 export type Routine = { name: string; schedule: string };

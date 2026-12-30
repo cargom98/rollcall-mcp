@@ -97,6 +97,8 @@ export type StaticKeyEnv = {
   CONNECTOR_KEY?: string;
   ADMIN_KEY?: string;
   ADMIN_READ_KEY?: string;
+  ADMIN_KEY_AGENT_ID?: string;
+  ADMIN_READ_KEY_AGENT_ID?: string;
 };
 
 /**
@@ -112,8 +114,22 @@ export async function resolveStaticKey(token: string | null, env: StaticKeyEnv):
     matches(token, env.ADMIN_READ_KEY),
     matches(token, env.CONNECTOR_KEY),
   ]);
-  if (isAdmin) return { scope: adminScope, subject: "static:admin", via: "static" };
-  if (isRead) return { scope: "admin:read", subject: "static:admin-read", via: "static" };
+  if (isAdmin) {
+    return {
+      scope: adminScope,
+      subject: "static:admin",
+      via: "static",
+      adminAgentId: env.ADMIN_KEY_AGENT_ID?.trim() || null,
+    };
+  }
+  if (isRead) {
+    return {
+      scope: "admin:read",
+      subject: "static:admin-read",
+      via: "static",
+      adminAgentId: env.ADMIN_READ_KEY_AGENT_ID?.trim() || null,
+    };
+  }
   if (isConnector) return { scope: "agent", subject: "static:connector", via: "static" };
   return null;
 }

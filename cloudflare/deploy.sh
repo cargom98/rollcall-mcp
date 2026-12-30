@@ -124,7 +124,7 @@ OWNER_LOGINS="${OWNER_GITHUB_LOGINS:-}"
 if [[ -z "$OWNER_LOGINS" && -t 0 ]]; then
   read -r -p "GitHub logins allowed to authorize rollcall (comma-separated): " OWNER_LOGINS
 fi
-OVERRIDES="$(python3 -c 'import json,os; print(json.dumps({k: os.environ[k] for k in ("OWNER_GITHUB_LOGINS","OWNER_AUTH_MODE","ALLOW_STATIC_KEYS","STATIC_ADMIN_SCOPE","OWNER_EMAILS","ACCESS_TEAM_DOMAIN","ACCESS_AUD") if os.environ.get(k)}))')"
+OVERRIDES="$(python3 -c 'import json,os; print(json.dumps({k: os.environ[k] for k in ("OWNER_GITHUB_LOGINS","OWNER_AUTH_MODE","ALLOW_STATIC_KEYS","STATIC_ADMIN_SCOPE","OWNER_EMAILS","ACCESS_TEAM_DOMAIN","ACCESS_AUD","ADMIN_AGENT_IDS","ADMIN_KEY_AGENT_ID","ADMIN_READ_KEY_AGENT_ID") if os.environ.get(k)}))')"
 if [[ -n "$OWNER_LOGINS" ]]; then
   OVERRIDES="$(OWNER_GITHUB_LOGINS="$OWNER_LOGINS" python3 -c 'import json,os,sys; data=json.loads(sys.argv[1]); data["OWNER_GITHUB_LOGINS"]=os.environ["OWNER_GITHUB_LOGINS"]; print(json.dumps(data))' "$OVERRIDES")"
 fi

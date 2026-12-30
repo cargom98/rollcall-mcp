@@ -34,10 +34,21 @@ def parser() -> argparse.ArgumentParser:
     create = key_sub.add_parser("create", help="Create a key and print it once to stdout.")
     create.add_argument("--label", required=True)
     create.add_argument("--scope", choices=("read", "manage"), required=True)
+    create.add_argument("--agent-id", dest="agent_id", help="Bind this key to one admin bot id.")
     key_sub.add_parser("list", help="List key labels, scopes, and dates.")
     evaluation = sub.add_parser("eval", help="Score routing on the fixture evaluation set (temporary database).")
     evaluation.add_argument("--file", help="Path to routing.yaml (default: evals/routing.yaml in the source tree).")
     evaluation.add_argument("--verbose", action="store_true", help="List misses for each mode.")
+    pending = sub.add_parser("pending", help="List or resolve queued profile changes for approved bots.")
+    pending.add_argument(
+        "action", nargs="?", choices=("approve", "reject"),
+        help="Approve or reject a queued change. Omit to list pending changes.",
+    )
+    pending.add_argument("change_id", nargs="?", type=int, help="Pending change id.")
+    pending.add_argument(
+        "--status", choices=("pending", "approved", "rejected", "superseded"), default="pending",
+        help="Status filter when listing. Default: pending.",
+    )
     revoke = key_sub.add_parser("revoke", help="Revoke a key by label.")
     revoke.add_argument("--label", required=True)
     return p
@@ -75,14 +86,14 @@ def main(argv: list[str] | None = None) -> int:
                     print("\t".join(a[k] for k in ("agent_id", "status", "section", "name", "owner")))
         elif args.command == "admin-key":
             if args.key_command == "create":
-                print(store.create_admin_key(args.label, args.scope))
+                print(store.create_admin_key(args.label, args.scope, args.agent_id))
             elif args.key_command == "list":
                 keys = store.list_admin_keys()
                 if not keys:
                     print("No admin keys.")
                 else:
-                    columns = ("label", "scope", "created_at", "last_used_at", "revoked_at")
-                    print("\t".join(("LABEL", "SCOPE", "CREATED_AT", "LAST_USED_AT", "REVOKED_AT")))
+                    columns = ("label", "scope", "agent_id", "created_at", "last_used_at", "revoked_at")
+                    print("\t".join(("LABEL", "SCOPE", "AGENT_ID", "CREATED_AT", "LAST_USED_AT", "REVOKED_AT")))
                     for k in keys:
                         print("\t".join(k[c] or "-" for c in columns))
             elif args.key_command == "revoke":
@@ -91,6 +102,28 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "export":
             output = store.export(args.format)
             print(output, end='' if output.endswith(chr(10)) else chr(10))
+        elif args.command == "pending":
+            if args.action is None:
+                if args.change_id is not None:
+                    raise RollcallError("List pending changes without a change id, or pass approve or reject.")
+                changes = store.list_pending_changes(args.status)
+                if not changes:
+                    print("No pending changes." if args.status == "pending" else "No matching changes.")
+                else:
+                    print("ID\tAGENT_ID\tSTATUS\tREQUESTED_BY\tCREATED_AT")
+                    for item in changes:
+                        print("\t".join(str(item[k]) for k in (
+                            "id", "agent_id", "status", "requested_by", "created_at",
+                        )))
+            else:
+                if args.change_id is None:
+                    raise RollcallError("Provide a pending change id.")
+                decision = "approved" if args.action == "approve" else "rejected"
+                result = store.resolve_pending_change(args.change_id, decision)
+                if decision == "approved":
+                    print(f"Approved change {result['change_id']} for {result['agent']['agent_id']}.")
+                else:
+                    print(f"Rejected change {result['change_id']} for {result['agent_id']}.")
         return 0
     except RollcallError as exc:
         print(f"rollcall: {exc}", file=sys.stderr)

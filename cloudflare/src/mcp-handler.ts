@@ -14,7 +14,7 @@ export async function handleMcp(
     ai: env.AI,
     staleDays: env.ROLLCALL_STALE_DAYS,
   });
-  const handler = createMcpHandler(() => createServer(store, auth.scope), {
+  const handler = createMcpHandler(() => createServer(store, auth.scope, auth, env), {
     authContext: { props: auth },
   });
   return handler(request, env, ctx);

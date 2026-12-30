@@ -20,12 +20,20 @@ from rollcall.server import create_server
 from rollcall.storage import Store
 from rollcall.validation import RollcallError
 
+AGENT = {
+    "register_agent", "update_agent", "heartbeat", "report_usage",
+    "who_handles", "get_my_record", "route_feedback",
+}
 READ = {
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
-    "routing_misses", "connector_health",
+    "routing_misses", "connector_health", "list_pending_changes",
 }
-MANAGE = {"approve_agent", "reject_agent", "retire_agent"}
+MANAGE = {
+    "approve_agent", "reject_agent", "retire_agent",
+    "approve_pending_change", "reject_pending_change",
+}
+STATUS = {"approve_agent", "reject_agent", "retire_agent"}
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +71,9 @@ def add(store):
 
 
 def args_for(name):
-    return {"agent_id": "pool"} if name in MANAGE | {"get_agent"} else {}
+    if name in {"approve_pending_change", "reject_pending_change"}:
+        return {"change_id": 1}
+    return {"agent_id": "pool"} if name in STATUS | {"get_agent"} else {}
 
 
 def call(server, name, arguments=None):
@@ -119,12 +129,14 @@ def test_cli_create_list_revoke(store, db_path, monkeypatch, scope):
     assert listed.returncode == 0
     meta = store.list_admin_keys()[0]
     for value in meta.values():
-        assert value in listed.stdout
+        if value is not None:
+            assert value in listed.stdout
 
     events = [r for r in audit(store) if r["action"].startswith("admin_key_")]
     assert [r["action"] for r in events] == ["admin_key_create", "admin_key_revoke"]
     assert all(r["actor_role"] == "admin" for r in events)
-    assert all(r["changes"] == {"key_label": "inventory-reader", "scope": scope} for r in events)
+    assert events[0]["changes"] == {"key_label": "inventory-reader", "scope": scope, "agent_id": None}
+    assert events[1]["changes"] == {"key_label": "inventory-reader", "scope": scope}
 
     public = "".join(r.stdout + r.stderr for r in (duplicate, revoked, listed)) + json.dumps(audit(store))
     assert key not in public
@@ -189,21 +201,28 @@ def test_scopes_audit_and_revocation(store, monkeypatch, scope):
     async def names():
         return {t.name for t in await server.list_tools()}
 
-    assert anyio.run(names) == (READ if scope == "read" else READ | MANAGE)
+    assert anyio.run(names) == (READ if scope == "read" else AGENT | READ | MANAGE)
     assert store.list_admin_keys()[0]["last_used_at"] is None
 
     for name in sorted(READ):
         call(server, name)
-    for name in sorted(MANAGE):
+    for name in sorted(STATUS):
         if scope == "read":
             with pytest.raises(ToolError, match="does not permit"):
                 call(server, name)
             assert store.get("pool")["status"] == "pending"
         else:
             call(server, name)
+    for name in sorted(MANAGE - STATUS):
+        if scope == "read":
+            with pytest.raises(ToolError, match="does not permit"):
+                call(server, name)
+        else:
+            with pytest.raises(ToolError, match="not found"):
+                call(server, name)
 
     entries = calls(store)
-    assert [e["changes"]["tool"] for e in entries] == sorted(READ) + sorted(MANAGE)
+    assert [e["changes"]["tool"] for e in entries] == sorted(READ) + sorted(STATUS) + sorted(MANAGE - STATUS)
     assert all(e["changes"]["key_label"] == "bot-" + scope for e in entries)
     assert all(e["actor_role"] == "admin" for e in entries)
     assert [e["changes"]["decision"] for e in entries[len(READ):]] == [
@@ -373,7 +392,7 @@ def test_stdio_scopes_audit_and_mid_session_revoke(store, db_path, tmp_path, sco
                 connect(db_path, "agent", errlog, "invalid-but-ignored") as agent,
             ):
                 tools = {t.name for t in (await admin.list_tools()).tools}
-                assert tools == (READ if scope == "read" else READ | MANAGE)
+                assert tools == (READ if scope == "read" else AGENT | READ | MANAGE)
 
                 for name in sorted(READ):
                     result = await admin.call_tool(name, args_for(name))

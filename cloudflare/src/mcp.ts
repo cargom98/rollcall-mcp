@@ -1,10 +1,11 @@
 /** Role-gated MCP tools. Connector keys never see admin tools. */
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { roleFor, toolsFor } from "./auth";
+import { checkAdminCaller, parseAdminAgentIds, warnIfUnbound } from "./admin-binding";
+import { ADMIN_TOOLS, roleFor, toolsFor } from "./auth";
 import { RollcallError } from "./errors";
 import { Store } from "./store";
-import type { Role, Scope } from "./types";
+import type { AuthProps, Role, Scope } from "./types";
 import * as v from "./validation";
 
 const optionalString = z.string().optional();
@@ -36,10 +37,13 @@ async function runTool(
   name: string,
   args: Record<string, unknown>,
   allowed: readonly string[],
-  fn: () => Promise<unknown>,
+  auth: AuthProps,
+  env: Env,
+  fn: (args: Record<string, unknown>) => Promise<unknown>,
 ) {
   const recorded = allowed.includes(name) ? name : "<unknown>";
   const target = typeof args.agent_id === "string" ? args.agent_id : "";
+  const caller = args.caller_agent_id;
   try {
     v.screen(args);
     if (!allowed.includes(name)) {
@@ -49,8 +53,34 @@ async function runTool(
     for (const [key, value] of Object.entries(args)) {
       if (value === null) throw new RollcallError(`${key}: null is not allowed; omit the field instead.`);
     }
-    await store.audit(role, target, "tool_call", { role: scope, tool: recorded, decision: "allowed" });
-    return jsonResult(await fn());
+    if ((ADMIN_TOOLS as readonly string[]).includes(name)) {
+      warnIfUnbound(env.ADMIN_AGENT_IDS);
+      const bindError = checkAdminCaller({
+        callerAgentId: caller,
+        boundAgentId: auth.adminAgentId,
+        allowedIds: parseAdminAgentIds(env.ADMIN_AGENT_IDS),
+      });
+      if (bindError) {
+        await store.audit(role, typeof caller === "string" ? caller : target, "tool_call", {
+          role: scope,
+          tool: recorded,
+          decision: "denied_admin_agent",
+          caller_agent_id: typeof caller === "string" ? caller : null,
+          credential_subject: auth.subject,
+        });
+        return errorResult(bindError);
+      }
+    }
+    await store.audit(role, target, "tool_call", {
+      role: scope,
+      tool: recorded,
+      decision: "allowed",
+      caller_agent_id: typeof caller === "string" ? caller : null,
+      credential_subject: auth.subject,
+    });
+    const forwarded = { ...args };
+    delete forwarded.caller_agent_id;
+    return jsonResult(await fn(forwarded));
   } catch (exc) {
     const message =
       exc instanceof RollcallError
@@ -65,12 +95,12 @@ async function runTool(
   }
 }
 
-export function createServer(store: Store, scope: Scope): McpServer {
+export function createServer(store: Store, scope: Scope, auth: AuthProps, env: Env): McpServer {
   const role = roleFor(scope);
   const lockActive = scope === "agent";
   const server = new McpServer({
     name: scope === "agent" ? "rollcall" : "rollcall-admin",
-    version: "0.4.1",
+    version: "0.5.0",
   });
   const allowed = toolsFor(scope);
 
@@ -81,12 +111,23 @@ export function createServer(store: Store, scope: Scope): McpServer {
     fn: (args: Record<string, unknown>) => Promise<unknown>,
   ) => {
     if (!allowed.includes(name)) return;
+    const inputSchema = (ADMIN_TOOLS as readonly string[]).includes(name)
+      ? { ...schema, caller_agent_id: optionalString }
+      : schema;
     server.registerTool(
       name,
-      { description, inputSchema: schema },
+      { description, inputSchema },
       async (args) =>
-        runTool(store, role, scope, name, (args ?? {}) as Record<string, unknown>, allowed, () =>
-          fn((args ?? {}) as Record<string, unknown>),
+        runTool(
+          store,
+          role,
+          scope,
+          name,
+          (args ?? {}) as Record<string, unknown>,
+          allowed,
+          auth,
+          env,
+          fn,
         ),
     );
   };
