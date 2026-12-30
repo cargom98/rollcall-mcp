@@ -1,6 +1,6 @@
 # Local setup
 
-This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md).
+This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md), [architecture](cloudflare-architecture.md), [OAuth and GitHub](cloudflare-oauth-github.md), and [costs](cloudflare-costs.md).
 
 ## Prerequisites
 

@@ -83,8 +83,29 @@ if [[ -z "$DB_ID" ]]; then
 fi
 
 lookup_kv_id() {
-  local list_json
-  list_json="$("${WRANGLER[@]}" kv namespace list)"
+  local list_json kv_err kv_status
+  kv_err="$(mktemp)"
+  set +e
+  list_json="$("${WRANGLER[@]}" kv namespace list 2>"$kv_err")"
+  kv_status=$?
+  set -e
+  if [[ "$kv_status" -ne 0 ]]; then
+    echo "Could not list KV namespaces. ./deploy.sh needs Account · Workers KV Storage · Edit" >&2
+    echo "to create or reuse the rollcall-oauth namespace used by workers-oauth-provider." >&2
+    echo "Without that permission, wrangler kv namespace list fails with Authentication error code 10000." >&2
+    if [[ -s "$kv_err" ]]; then
+      echo "Wrangler said:" >&2
+      cat "$kv_err" >&2
+    fi
+    rm -f "$kv_err"
+    exit 1
+  fi
+  rm -f "$kv_err"
+  if ! printf '%s' "$list_json" | python3 -c 'import json,sys; json.load(sys.stdin)' >/dev/null 2>&1; then
+    echo "KV namespace list did not return JSON. Confirm the API token has Account · Workers KV Storage · Edit." >&2
+    echo "wrangler kv namespace list output was not parsed, so deploy stopped before writing config." >&2
+    exit 1
+  fi
   printf '%s' "$list_json" | python3 "$ROOT/scripts/kv-id.py"
 }
 
