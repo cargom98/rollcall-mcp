@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-29)
 
 ### Added
 - Local Python approval lock matching the Worker: agent `register_agent` / `update_agent` on an active bot queues a pending change with old-to-new audit diffs. Agent calls cannot change status.
