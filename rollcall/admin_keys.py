@@ -15,15 +15,19 @@ SCOPES = ("read", "manage")
 AGENT_TOOLS = frozenset({
     "register_agent", "update_agent", "heartbeat", "report_usage",
     "who_handles", "get_my_record", "route_feedback",
+    "claim_agent", "collect_token",
 })
 READ_TOOLS = frozenset({
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health", "list_pending_changes",
+    "list_claims",
 })
 MANAGE_TOOLS = frozenset({
     "approve_agent", "reject_agent", "retire_agent",
     "approve_pending_change", "reject_pending_change",
+    "approve_claim", "reject_claim",
+    "reissue_bot_token", "revoke_bot_token",
 })
 ADMIN_TOOLS = READ_TOOLS | MANAGE_TOOLS
 

@@ -2,7 +2,7 @@
 
 rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, registers its purpose and the access it says it has, and keeps that record current. The owner approves new bots and reviews the fleet. Every connection starts a separate process; all processes share one SQLite database.
 
-Version 0.5.1. Runs on Linux with Python 3.11 or later.
+Version 0.6.0. Runs on Linux with Python 3.11 or later.
 
 ## Choose how to run rollcall
 
@@ -16,6 +16,7 @@ Version 0.5.1. Runs on Linux with Python 3.11 or later.
 | Auth | Agent role needs no key. Admin role needs a hashed `ROLLCALL_ADMIN_KEY`. | OAuth 2.1, or static Bearer keys while `ALLOW_STATIC_KEYS` is true |
 | Scopes | Agent tools, admin `read`, admin `manage` | `agent`, `admin:read`, `admin:manage` |
 | Approval lock | Agent `register_agent` / `update_agent` on an active bot queues a pending change | Same queue and tools |
+| Bot identity | Per-bot `bot_token` required for writes and `get_my_record` once a record has a token | Same tokens, hashes, and claim tools |
 | Rate limits | None. Stdio is a local process started by the client. | Per IP and per credential; HTTP 429 with `Retry-After` |
 | Embeddings | Local fastembed `BAAI/bge-small-en-v1.5` | Workers AI `@cf/baai/bge-small-en-v1.5` |
 | Cost | Local CPU and disk only | Cloudflare Workers, D1, KV, and Workers AI usage |
@@ -112,6 +113,11 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall pending
     /workspace/rollcall/venv/bin/rollcall pending approve <change_id>
     /workspace/rollcall/venv/bin/rollcall pending reject <change_id>
+    /workspace/rollcall/venv/bin/rollcall claims list
+    /workspace/rollcall/venv/bin/rollcall claims approve <claim_id>   # confirm verification_code with the bot first
+    /workspace/rollcall/venv/bin/rollcall claims reject <claim_id>
+    /workspace/rollcall/venv/bin/rollcall token reissue <agent_id>
+    /workspace/rollcall/venv/bin/rollcall token revoke <agent_id>
 
 Exports go to stdout. They contain the full inventory, so save them only to a private location, for example with umask 077.
 
@@ -121,13 +127,15 @@ Exports go to stdout. They contain the full inventory, so save them only to a pr
 
 | Tool | Description |
 | --- | --- |
-| register_agent(agent_id, name, purpose, owner, section, ...) | Creates a pending record. Optional fields: connectors, accounts, routines, data_classes, can_send_external, can_spend, review_by, example_requests, keywords, does_not_handle. The response adds quality_hints. Re-registering a pending, rejected, or retired ID updates only the supplied fields and keeps the current status. Re-registering an active ID queues a pending change instead of applying it. Omitted optional fields retain their stored values. |
-| update_agent(agent_id, fields...) | Partially updates the profile, including example_requests, keywords, and does_not_handle. Pending records update immediately and the response adds quality_hints. Active records queue a pending change with old-to-new diffs. Supplied lists replace the previous lists; pass an empty list to clear one. Bots cannot change status or timestamps controlled by the server. |
-| heartbeat(agent_id) | Updates last_heartbeat and returns the current status. |
-| report_usage(agent_id, connector, tool, count=1, outcome?, error_kind?) | Adds to the usage count for a connector and tool. Send names only, never arguments or results. Optional outcome is ok or error; error_kind is a short label (at most 120 characters) and is only allowed with outcome error. Reports that include an outcome are kept individually for health checks. |
-| who_handles(request) | Returns verdict (match, weak_match, or no_match), matching (hybrid or lexical), up to three active bots, and a top-level next_step. Each match has agent_id, name, purpose, score, confidence (strong or weak), matched_terms, reason, next_step, and warnings. It never returns connectors, accounts, or other access. For no_match, next_step is "No registered bot handles this. Ask Carlos before creating a new bot." |
-| route_feedback(agent_id, request, outcome) | Records whether a routed request was mine, not_mine, or partial for that bot. Stored and audited; later similar requests boost or penalize that bot. |
-| get_my_record(agent_id) | Returns the record for the supplied ID, plus quality_hints. |
+| register_agent(agent_id, name, purpose, owner, section, ..., bot_token?) | Creates a pending record and returns a one-time `bot_token`. Optional fields: connectors, accounts, routines, data_classes, can_send_external, can_spend, review_by, example_requests, keywords, does_not_handle. The response adds quality_hints and `bot_token_notice`. Re-registering requires `bot_token` once the record has one. Re-registering a pending, rejected, or retired ID updates only the supplied fields and keeps the current status. Re-registering an active ID queues a pending change instead of applying it. Omitted optional fields retain their stored values. The token is never returned again. |
+| update_agent(agent_id, bot_token?, fields...) | Partially updates the profile, including example_requests, keywords, and does_not_handle. Requires `bot_token` once the record has one. Pending records update immediately and the response adds quality_hints. Active records queue a pending change with old-to-new diffs. Supplied lists replace the previous lists; pass an empty list to clear one. Bots cannot change status or timestamps controlled by the server. |
+| heartbeat(agent_id, bot_token?) | Updates last_heartbeat and returns the current status. Requires `bot_token` once the record has one. |
+| report_usage(agent_id, connector, tool, count=1, outcome?, error_kind?, bot_token?) | Adds to the usage count for a connector and tool. Send names only, never arguments or results. Optional outcome is ok or error; error_kind is a short label (at most 120 characters) and is only allowed with outcome error. Reports that include an outcome are kept individually for health checks. Requires `bot_token` once the record has one. |
+| who_handles(request) | Returns verdict (match, weak_match, or no_match), matching (hybrid or lexical), up to three active bots, and a top-level next_step. Each match has agent_id, name, purpose, score, confidence (strong or weak), matched_terms, reason, next_step, and warnings. It never returns connectors, accounts, or other access. For no_match, next_step is "No registered bot handles this. Ask Carlos before creating a new bot." Does not require a bot token. |
+| route_feedback(agent_id, request, outcome, bot_token?) | Records whether a routed request was mine, not_mine, or partial for that bot. Stored and audited; later similar requests boost or penalize that bot. Requires `bot_token` once the record has one. |
+| get_my_record(agent_id, bot_token?) | Returns the record for the supplied ID, plus quality_hints. Requires `bot_token` once the record has one, so a bot cannot read another bot's connectors. |
+| claim_agent(agent_id, note) | For an existing record that has no token, creates its own pending claim and returns `claim_id`, a one-time `claim_secret`, and a short `verification_code`. Each call is independent. At most 3 open claims per agent. |
+| collect_token(agent_id, claim_id, claim_secret) | After the owner approves that claim, returns the new `bot_token` once. Requires the matching `claim_secret`. Guessing `claim_id` is not enough. |
 
 The client should send only the fields it intends to set. Null values are rejected.
 
@@ -150,8 +158,13 @@ The client should send only the fields it intends to set. Null values are reject
 | list_pending_changes(status='pending') | Lists queued profile changes. Status may be pending, approved, rejected, or superseded. |
 | approve_pending_change(change_id) | Applies a queued profile change to the bot. Manage scope only. |
 | reject_pending_change(change_id) | Rejects a queued profile change and leaves the bot record unchanged. Manage scope only. |
+| list_claims(status='pending') | Lists bot-token claims, including `verification_code`. Never returns `claim_secret` or its hash. Status may be pending, approved, rejected, or collected. Read and manage. |
+| approve_claim(claim_id) | Approves one claim so that bot can collect its token once, and rejects the other open claims for the same agent. Confirm `verification_code` with the real bot first. Manage scope only. |
+| reject_claim(claim_id) | Rejects a claim and leaves the record without a token. Manage scope only. |
+| reissue_bot_token(agent_id) | Revokes the current hash. The bot must file a new `claim_agent` with its own secret. Manage scope only. |
+| revoke_bot_token(agent_id) | Revokes the current token without issuing a replacement. Manage scope only. |
 
-The admin connector exposes only the tools permitted by its key. A read key cannot call approve_agent, reject_agent, retire_agent, approve_pending_change, or reject_pending_change, even if the client requests one of those tools directly. A manage key also sees the seven agent tools.
+The admin connector exposes only the tools permitted by its key. A read key cannot call approve_agent, reject_agent, retire_agent, approve_pending_change, reject_pending_change, approve_claim, reject_claim, reissue_bot_token, or revoke_bot_token, even if the client requests one of those tools directly. A manage key also sees the nine agent tools.
 
 ## Data model
 
@@ -163,8 +176,28 @@ The admin connector exposes only the tools permitted by its key. A read key cann
 - **route_feedback**: routing feedback with agent_id, request, outcome, and time.
 - **embedding_cache**: cached embedding vectors keyed by model and content hash.
 - **pending_agent_changes**: queued profile diffs for active bots. Status is pending, approved, rejected, or superseded. Existing databases gain this table automatically.
+- **bot_claims**: pending, approved, rejected, or collected token claims. Stores `claim_secret_hash` and the non-secret `verification_code`. Never stores the plaintext secret.
+- **agents.bot_token_hash**: SHA-256 of the bot token, optionally mixed with `BOT_TOKEN_PEPPER`. The hash is never returned by tools or exports.
 
-Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way.
+Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way. Upgrading to 0.6.0 adds token hash columns and `bot_claims`. If the database already has agent rows, rollcall copies it to `backups/<db>.pre-0.6.0` before altering the schema.
+
+## Bot identity
+
+Hosts such as Grok Bot share one MCP connector and one OAuth sign-in across every bot. `agent_id` in a request is only a claim. A per-bot `bot_token` binds later writes and `get_my_record` to the bot that holds the token.
+
+**Issuance.** The first `register_agent` for a new `agent_id` creates the pending record and returns `bot_token` once. The token starts with `rc_bot_` and is 32 random bytes, URL-safe. The server stores only a SHA-256 hash. If `BOT_TOKEN_PEPPER` is set, the hash is SHA-256 of `pepper:token`. Comparison is constant-time. The response tells the bot to save the token in its own private storage and never in shared folders, chat, or logs. Re-registering does not return the token again.
+
+**Enforcement.** After a record has a token, `register_agent` re-registration, `update_agent`, `heartbeat`, `report_usage`, `route_feedback`, and `get_my_record` require a matching `bot_token`. A missing or wrong token is refused and audited as `denied_bot_token`. `who_handles` stays open and does not take a token.
+
+**Existing records.** A record created before 0.6.0 has no token. The bot calls `claim_agent(agent_id, note)`. That creates an independent pending claim and returns `claim_id`, `claim_secret`, and `verification_code` once. Only the SHA-256 hash of the secret is stored. The owner lists claims with `list_claims` or `rollcall claims list`, confirms the verification code with the real bot, then approves or rejects. Approving one claim rejects the other open claims for that agent. After approval the bot calls `collect_token(agent_id, claim_id, claim_secret)` and receives the token once. A missing or wrong secret is refused and audited as `denied_claim_secret`. A second collect is refused.
+
+**Lost tokens.** `reissue_bot_token` or `rollcall token reissue <agent_id>` revokes the old hash. The bot then files a new `claim_agent` with its own secret, the owner approves after checking the verification code, and the bot collects with `collect_token`. `revoke_bot_token` or `rollcall token revoke <agent_id>` revokes without a replacement. A revoked record cannot be written without a token, even when `REQUIRE_BOT_TOKENS` is false.
+
+**REQUIRE_BOT_TOKENS.** Default is true. Unclaimed records that never had a token cannot be written or read with `get_my_record` until they claim. For a live fleet, set `REQUIRE_BOT_TOKENS=false` during rollout so those never-tokened records stay writable, have every bot claim and collect, then set it back to true. Revoked records still need a collected token.
+
+**Grok Bot.** Each bot saves its token in its own bot store (`/cursor/stores/<its store id>`), not `/workspace`, and passes it as the `bot_token` argument. The token appears in that bot's own transcript. Host-attested identity would be stronger if a host offers it.
+
+**Limits.** A stolen token is as powerful as the bot. Anyone who can read the bot's private store or transcript can impersonate it. The shared connector credential still lets a bot register extra new ids.
 
 Allowed data classes: public, personal, family, financial, health, business_confidential, credentials_access. Timestamps and review dates use UTC.
 
@@ -286,7 +319,7 @@ The declared id alone is spoofable. In hosts where connectors and secrets are sh
 
 ## Security and limitations
 
-**The agent role cannot cryptographically verify which bot is calling.** It is a local stdio server, and the caller supplies agent_id. Any bot connected to the agent connector could therefore read or change another bot's record, report false usage, or register extra bots. Mitigations are the pending-approval gate, the audit log, and the mismatch flags from access_vs_use. Per-bot OAuth identity is on the roadmap.
+**A bot token binds later calls to the bot that saved it.** The shared connector still cannot prove which process is calling. A bot that steals another bot's token can act as that bot. Keep each token in that bot's private store. Host-attested identity would be stronger if a host offers it.
 
 The approval gate controls whether a new record appears in routing. After a bot is active, agent profile edits wait in the pending-change queue until the owner approves or rejects them. Heartbeats and usage reports still apply immediately.
 
@@ -304,7 +337,7 @@ The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/b
 
 Worker threat model:
 
-- A bot with an agent credential can still claim any `agent_id` and can still lie about its own record. OAuth proves the owner approved that client and scope. It does not prove which bot is calling.
+- A bot with an agent credential can still register a new `agent_id` and can still lie about its own record. After a record has a `bot_token`, writes and `get_my_record` need that token. OAuth proves the owner approved that client and scope. It does not prove which bot is calling.
 - The assistant platform adds MCP connectors account-wide, so every bot can see every connector configured on that platform.
 - `admin:read` can read inventory and the pending-change queue. Only `admin:manage` can approve, reject, retire, or apply a queued change.
 - After a record is active, agent profile edits wait in that queue. Heartbeats and usage reports still apply.
@@ -313,7 +346,7 @@ Worker threat model:
 
 ## Roadmap
 
-- Per-bot OAuth identity that binds each caller to its own agent ID.
+- Host-attested bot identity, if a host can prove which bot is calling.
 - Reapproval when an approved bot adds sensitive access, spending, or external sending.
 - Automatic usage collection from connectors.
 - Hosted storage for bots on multiple machines.

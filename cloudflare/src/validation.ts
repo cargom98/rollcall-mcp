@@ -22,6 +22,9 @@ export const TEXT_LIMITS: Record<string, number> = {
   does_not_handle: 300,
   error_kind: 120,
   outcome: 16,
+  bot_token: 128,
+  claim_secret: 128,
+  note: 500,
   caller_agent_id: 128,
   change_id: 128,
   admin_agent_id: 128,
@@ -123,8 +126,12 @@ const KNOWN_FIELDS = new Set([
   "change_id",
   "caller_agent_id",
   "admin_agent_id",
+  "bot_token",
+  "claim_secret",
+  "note",
+  "claim_id",
 ]);
-const ID_FIELDS = new Set(["agent_id", "caller_agent_id", "change_id", "admin_agent_id"]);
+const ID_FIELDS = new Set(["agent_id", "caller_agent_id", "change_id", "claim_id", "admin_agent_id"]);
 const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
 const UUID_FULL_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -183,7 +190,7 @@ export function isIdField(name: string): boolean {
 
 export function validateIdValue(value: string, field: string): void {
   const textValue = value.trim();
-  if (field === "change_id") {
+  if (field === "change_id" || field === "claim_id") {
     if (!/^[1-9][0-9]{0,9}$/.test(textValue) || Number(textValue) > 1_000_000_000) {
       throw new RollcallError(`${field}: must be a positive integer id.`);
     }
@@ -263,8 +270,10 @@ export function screen(value: unknown, field = "input"): void {
         if (isIdField(label)) {
           validateIdValue(cleaned, label);
         } else if (
-          looksLikeSecret(cleaned, label === "agent_id") ||
-          looksLikeSecret(spaced, label === "agent_id")
+          label !== "bot_token" &&
+          label !== "claim_secret" &&
+          (looksLikeSecret(cleaned, label === "agent_id") ||
+            looksLikeSecret(spaced, label === "agent_id"))
         ) {
           throw new RollcallError(`${label}: possible secret rejected. Store labels only.`);
         }
@@ -272,7 +281,7 @@ export function screen(value: unknown, field = "input"): void {
       }
       if (isIdField(label)) {
         validateIdValue(v, label);
-      } else if (looksLikeSecret(v, label === "agent_id")) {
+      } else if (label !== "bot_token" && label !== "claim_secret" && looksLikeSecret(v, label === "agent_id")) {
         throw new RollcallError(`${label}: possible secret rejected. Store labels only.`);
       }
     } else if (v && typeof v === "object" && !Array.isArray(v)) {

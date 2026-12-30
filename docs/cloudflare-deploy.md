@@ -198,7 +198,7 @@ After a successful deploy you can check auth and tool lists without printing key
 ./smoke.sh https://rollcall.<account>.workers.dev/mcp
 ```
 
-`./smoke.sh` also accepts the bare host `https://rollcall.<account>.workers.dev` and appends `/mcp`. Passing the bare host used to POST to `/`, which returns 200, so the check reported a misleading `expected 401, got 200`. `./smoke.sh --help` shows the usage. It reads `CONNECTOR_KEY` and `ADMIN_KEY` from the keys file, sends `User-Agent: rollcall-smoke/<version>` from `cloudflare/package.json`, and checks: no auth returns 401, the connector key lists only the 7 agent tools, the admin key lists every tool, and OAuth protected-resource metadata returns 200.
+`./smoke.sh` also accepts the bare host `https://rollcall.<account>.workers.dev` and appends `/mcp`. Passing the bare host used to POST to `/`, which returns 200, so the check reported a misleading `expected 401, got 200`. `./smoke.sh --help` shows the usage. It reads `CONNECTOR_KEY` and `ADMIN_KEY` from the keys file, sends `User-Agent: rollcall-smoke/<version>` from `cloudflare/package.json`, and checks: no auth returns 401, the connector key lists only the 9 agent tools, the admin key lists every tool, and OAuth protected-resource metadata returns 200.
 
 ## Cut over from static keys
 
@@ -261,6 +261,8 @@ npx wrangler kv namespace delete --namespace-id <oauth-kv-id> --skip-confirmatio
 
 ## Shared credentials
 
-OAuth agent tokens and the migration connector key are not bound to one `agent_id`. rollcall cannot verify which bot is calling. The caller supplies `agent_id`. Any bot that has an agent credential can read or change another bot's record if it knows the ID. A bot can still lie about its own purpose, connectors, and accounts. The assistant platform adds MCP connectors account-wide, so every bot can see every connector that platform holds.
+OAuth agent tokens and the migration connector key are not bound to one `agent_id`. The caller still supplies `agent_id`. After a record has a `bot_token`, writes and `get_my_record` need that token. A bot can still lie about its own purpose, connectors, and accounts. The assistant platform adds MCP connectors account-wide, so every bot can see every connector that platform holds.
 
-Mitigations are pending approval, the approval lock on active records, scoped admin tokens, short-lived OAuth tokens, rate limits, the audit log, and `access_vs_use`. Agent credentials cannot call admin tools. `who_handles` never returns connectors or accounts. Full inventory stays admin-only.
+Apply D1 migrations `0003_bot_tokens.sql` and `0004_claim_secrets.sql` with the usual `wrangler d1 migrations apply`. For an existing fleet, set `REQUIRE_BOT_TOKENS=false`, have each bot `claim_agent`, confirm the verification code, approve, then `collect_token` with `claim_secret`, then set `REQUIRE_BOT_TOKENS=true`. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
+
+Mitigations are bot tokens, pending approval, the approval lock on active records, scoped admin tokens, short-lived OAuth tokens, rate limits, the audit log, and `access_vs_use`. Agent credentials cannot call admin tools. `who_handles` never returns connectors or accounts. Full inventory stays admin-only.

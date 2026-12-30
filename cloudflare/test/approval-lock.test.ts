@@ -18,19 +18,21 @@ describe("approval lock", () => {
   });
 
   it("lets an agent update a pending record directly", async () => {
-    toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
-    const updated = toolPayload(await callTool(CONNECTOR, "update_agent", { agent_id: "hotel-one", name: "Hotel Desk" }));
+    const created = toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    const botToken = (created.data as { bot_token: string }).bot_token;
+    const updated = toolPayload(await callTool(CONNECTOR, "update_agent", { agent_id: "hotel-one", bot_token: botToken, name: "Hotel Desk" }));
     expect(updated.isError).toBeFalsy();
     expect((updated.data as { name: string; status: string }).name).toBe("Hotel Desk");
     expect((updated.data as { status: string }).status).toBe("pending");
   });
 
   it("queues agent changes to an active record and keeps the old profile until approval", async () => {
-    toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    const created = toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    const botToken = (created.data as { bot_token: string }).bot_token;
     toolPayload(await callTool(ADMIN, "approve_agent", { agent_id: "hotel-one" }));
 
     const queued = toolPayload(
-      await callTool(CONNECTOR, "update_agent", { agent_id: "hotel-one", purpose: "Book hotel rooms for family trips." }),
+      await callTool(CONNECTOR, "update_agent", { agent_id: "hotel-one", bot_token: botToken, purpose: "Book hotel rooms for family trips." }),
     );
     expect(queued.isError).toBeFalsy();
     const body = queued.data as { queued: boolean; change_id: number; changes: { purpose: { old: string; new: string } } };
@@ -38,10 +40,10 @@ describe("approval lock", () => {
     expect(body.changes.purpose.old).toBe(SAMPLE.purpose);
     expect(body.changes.purpose.new).toBe("Book hotel rooms for family trips.");
 
-    const still = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "hotel-one" }));
+    const still = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "hotel-one", bot_token: botToken }));
     expect((still.data as { purpose: string }).purpose).toBe(SAMPLE.purpose);
 
-    const beat = toolPayload(await callTool(CONNECTOR, "heartbeat", { agent_id: "hotel-one" }));
+    const beat = toolPayload(await callTool(CONNECTOR, "heartbeat", { agent_id: "hotel-one", bot_token: botToken }));
     expect(beat.isError).toBeFalsy();
 
     const pending = toolPayload(await callTool(ADMIN, "list_pending_changes", {}));
@@ -49,7 +51,7 @@ describe("approval lock", () => {
 
     const approved = toolPayload(await callTool(ADMIN, "approve_pending_change", { change_id: body.change_id }));
     expect(approved.isError).toBeFalsy();
-    const after = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "hotel-one" }));
+    const after = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "hotel-one", bot_token: botToken }));
     expect((after.data as { purpose: string }).purpose).toBe("Book hotel rooms for family trips.");
 
     const audits = await env.DB.prepare(
@@ -64,13 +66,14 @@ describe("approval lock", () => {
   });
 
   it("rejecting a queued change leaves the active record unchanged", async () => {
-    toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    const created = toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    const botToken = (created.data as { bot_token: string }).bot_token;
     toolPayload(await callTool(ADMIN, "approve_agent", { agent_id: "hotel-one" }));
-    const queued = toolPayload(await callTool(CONNECTOR, "update_agent", { agent_id: "hotel-one", name: "Changed" }));
+    const queued = toolPayload(await callTool(CONNECTOR, "update_agent", { agent_id: "hotel-one", bot_token: botToken, name: "Changed" }));
     const changeId = (queued.data as { change_id: number }).change_id;
     const rejected = toolPayload(await callTool(ADMIN, "reject_pending_change", { change_id: changeId }));
     expect((rejected.data as { status: string }).status).toBe("rejected");
-    const record = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "hotel-one" }));
+    const record = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "hotel-one", bot_token: botToken }));
     expect((record.data as { name: string }).name).toBe("Hotel Finder");
   });
 });

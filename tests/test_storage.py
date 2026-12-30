@@ -129,7 +129,9 @@ def test_audit_is_append_only(store, sql):
     with pytest.raises(sqlite3.IntegrityError):
         with store.transaction(write=True) as conn:
             conn.execute(sql)
-    assert len(store.detail("pool")["recent_audit"]) == 1
+    actions = [row["action"] for row in store.detail("pool")["recent_audit"]]
+    assert "create" in actions
+    assert "bot_token_issue" in actions
 
 
 def test_audit_failure_rolls_back_change(store, monkeypatch):

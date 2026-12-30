@@ -23,15 +23,19 @@ from rollcall.validation import RollcallError
 AGENT = {
     "register_agent", "update_agent", "heartbeat", "report_usage",
     "who_handles", "get_my_record", "route_feedback",
+    "claim_agent", "collect_token",
 }
 READ = {
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health", "list_pending_changes",
+    "list_claims",
 }
 MANAGE = {
     "approve_agent", "reject_agent", "retire_agent",
     "approve_pending_change", "reject_pending_change",
+    "approve_claim", "reject_claim",
+    "reissue_bot_token", "revoke_bot_token",
 }
 STATUS = {"approve_agent", "reject_agent", "retire_agent"}
 
@@ -64,15 +68,19 @@ def calls(store):
 
 
 def add(store):
-    store.register("pool", dict(
+    return store.register("pool", dict(
         name="Home Pool", purpose="Monitor the swimming pool.",
         owner="Owner", section="Home",
-    ))
+    ))["bot_token"]
 
 
 def args_for(name):
     if name in {"approve_pending_change", "reject_pending_change"}:
         return {"change_id": 1}
+    if name in {"approve_claim", "reject_claim"}:
+        return {"claim_id": 1}
+    if name in {"reissue_bot_token", "revoke_bot_token"}:
+        return {"agent_id": "missing-bot"}
     return {"agent_id": "pool"} if name in STATUS | {"get_agent"} else {}
 
 
@@ -218,7 +226,7 @@ def test_scopes_audit_and_revocation(store, monkeypatch, scope):
             with pytest.raises(ToolError, match="does not permit"):
                 call(server, name)
         else:
-            with pytest.raises(ToolError, match="not found"):
+            with pytest.raises(ToolError, match="not found|not registered"):
                 call(server, name)
 
     entries = calls(store)
@@ -377,7 +385,7 @@ async def connect(db_path, role, errlog, key=None):
 
 @pytest.mark.parametrize("scope", ["read", "manage"])
 def test_stdio_scopes_audit_and_mid_session_revoke(store, db_path, tmp_path, scope):
-    add(store)
+    pool_token = add(store)
     created = run_cli(db_path, "admin-key", "create", "--label", "session-bot", "--scope", scope)
     assert created.returncode == 0
     key = created.stdout.strip()
@@ -431,7 +439,9 @@ def test_stdio_scopes_audit_and_mid_session_revoke(store, db_path, tmp_path, sco
 
                 assert not (await other_admin.call_tool("list_agents", {})).isError
                 assert calls(store)[-1]["changes"]["key_label"] == "other-reader"
-                assert not (await agent.call_tool("heartbeat", {"agent_id": "pool"})).isError
+                assert not (await agent.call_tool(
+                    "heartbeat", {"agent_id": "pool", "bot_token": pool_token}
+                )).isError
 
     with log_path.open("w") as errlog:
         anyio.run(scenario, errlog)

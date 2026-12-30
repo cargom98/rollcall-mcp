@@ -11,6 +11,8 @@ export const AGENT_TOOLS = [
   "who_handles",
   "get_my_record",
   "route_feedback",
+  "claim_agent",
+  "collect_token",
 ] as const;
 
 export const ADMIN_READ_TOOLS = [
@@ -24,6 +26,7 @@ export const ADMIN_READ_TOOLS = [
   "routing_misses",
   "connector_health",
   "list_pending_changes",
+  "list_claims",
 ] as const;
 
 export const ADMIN_MANAGE_TOOLS = [
@@ -32,6 +35,10 @@ export const ADMIN_MANAGE_TOOLS = [
   "retire_agent",
   "approve_pending_change",
   "reject_pending_change",
+  "approve_claim",
+  "reject_claim",
+  "reissue_bot_token",
+  "revoke_bot_token",
 ] as const;
 
 export const ADMIN_TOOLS = [...ADMIN_READ_TOOLS, ...ADMIN_MANAGE_TOOLS] as const;

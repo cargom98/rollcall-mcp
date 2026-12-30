@@ -2,6 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { checkAdminCaller, parseAdminAgentIds, warnIfUnbound } from "./admin-binding";
+import { IDENTITY_TOOLS } from "./bot-tokens";
 import { ADMIN_TOOLS, roleFor, toolsFor } from "./auth";
 import { RollcallError } from "./errors";
 import { Store } from "./store";
@@ -71,6 +72,13 @@ async function runTool(
         return errorResult(bindError);
       }
     }
+    if (IDENTITY_TOOLS.has(name)) {
+      const aid = typeof args.agent_id === "string" ? args.agent_id : "";
+      const creating = name === "register_agent" && aid !== "" && !(await store.agentExists(aid));
+      if (!creating) {
+        await store.authorizeBotToken(aid, args.bot_token, name, role);
+      }
+    }
     await store.audit(role, target, "tool_call", {
       role: scope,
       tool: recorded,
@@ -100,7 +108,7 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
   const lockActive = scope === "agent";
   const server = new McpServer({
     name: scope === "agent" ? "rollcall" : "rollcall-admin",
-    version: "0.5.1",
+    version: "0.6.0",
   });
   const allowed = toolsFor(scope);
 
@@ -151,9 +159,10 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
       example_requests: optionalStringList,
       keywords: optionalStringList,
       does_not_handle: optionalStringList,
+      bot_token: optionalString,
     },
     async (args) => {
-      const { agent_id, ...fields } = args;
+      const { agent_id, bot_token: _token, ...fields } = args;
       return store.register(String(agent_id), supplied(fields), role, lockActive);
     },
   );
@@ -177,15 +186,19 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
       example_requests: optionalStringList,
       keywords: optionalStringList,
       does_not_handle: optionalStringList,
+      bot_token: optionalString,
     },
     async (args) => {
-      const { agent_id, ...fields } = args;
+      const { agent_id, bot_token: _token, ...fields } = args;
       return store.update(String(agent_id), supplied(fields), role, lockActive);
     },
   );
 
-  add("heartbeat", "Record that a registered bot is still active.", { agent_id: z.string() }, (args) =>
-    store.heartbeat(String(args.agent_id), role),
+  add(
+    "heartbeat",
+    "Record that a registered bot is still active.",
+    { agent_id: z.string(), bot_token: optionalString },
+    (args) => store.heartbeat(String(args.agent_id), role),
   );
 
   add(
@@ -198,6 +211,7 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
       count: z.number().int().optional(),
       outcome: z.enum(["ok", "error"]).optional(),
       error_kind: optionalString,
+      bot_token: optionalString,
     },
     (args) =>
       store.reportUsage(
@@ -221,15 +235,29 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
   add(
     "route_feedback",
     "Report whether a routed request belonged to this bot: mine, not_mine, or partial. Used to improve later routing.",
-    { agent_id: z.string(), request: z.string(), outcome: z.enum(["mine", "not_mine", "partial"]) },
+    { agent_id: z.string(), request: z.string(), outcome: z.enum(["mine", "not_mine", "partial"]), bot_token: optionalString },
     (args) => store.routeFeedback(String(args.agent_id), String(args.request), String(args.outcome), role),
   );
 
   add(
     "get_my_record",
     "Read the inventory record for the given bot ID, with quality hints for improving routing.",
-    { agent_id: z.string() },
+    { agent_id: z.string(), bot_token: optionalString },
     (args) => store.myRecord(String(args.agent_id)),
+  );
+
+  add(
+    "claim_agent",
+    "Request a bot token for an existing record that has none. Returns claim_id, a one-time claim_secret, and a verification_code.",
+    { agent_id: z.string(), note: z.string() },
+    (args) => store.claimAgent(String(args.agent_id), String(args.note), role),
+  );
+
+  add(
+    "collect_token",
+    "Collect a bot token once after the owner approved a claim. Requires the claim_secret from claim_agent.",
+    { agent_id: z.string(), claim_id: z.number().int(), claim_secret: z.string() },
+    (args) => store.collectToken(String(args.agent_id), Number(args.claim_id), args.claim_secret, role),
   );
 
   add(
@@ -324,6 +352,39 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     "Reject a queued profile change and leave the approved bot record unchanged.",
     { change_id: z.number().int() },
     (args) => store.resolvePendingChange(Number(args.change_id), "rejected"),
+  );
+
+  add(
+    "list_claims",
+    "List bot-token claims. Defaults to claims still waiting for owner review.",
+    { status: optionalString },
+    async (args) => ({
+      claims: await store.listClaims(args.status == null ? "pending" : String(args.status)),
+    }),
+  );
+  add(
+    "approve_claim",
+    "Approve a bot-token claim so the bot can collect its token once.",
+    { claim_id: z.number().int() },
+    (args) => store.resolveClaim(Number(args.claim_id), "approved"),
+  );
+  add(
+    "reject_claim",
+    "Reject a bot-token claim and leave the record without a token.",
+    { claim_id: z.number().int() },
+    (args) => store.resolveClaim(Number(args.claim_id), "rejected"),
+  );
+  add(
+    "reissue_bot_token",
+    "Revoke the current bot token and create a collectable replacement.",
+    { agent_id: z.string() },
+    (args) => store.reissueBotToken(String(args.agent_id)),
+  );
+  add(
+    "revoke_bot_token",
+    "Revoke the current bot token without issuing a replacement.",
+    { agent_id: z.string() },
+    (args) => store.revokeBotToken(String(args.agent_id)),
   );
 
   return server;
