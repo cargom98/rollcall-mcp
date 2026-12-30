@@ -79,21 +79,34 @@ def test_claim_flow_end_to_end(store, monkeypatch):
         call(agent, "heartbeat", {"agent_id": "hotel-one"})
     claim = call(agent, "claim_agent", {"agent_id": "hotel-one", "note": "Existing fleet bot"})
     assert claim["status"] == "pending"
+    assert claim["claim_secret"].startswith("rc_claim_")
+    assert claim["verification_code"]
     key = store.create_admin_key("manager", "manage")
     monkeypatch.setenv("ROLLCALL_ADMIN_KEY", key)
     admin = create_server("admin", store)
     listed = call(admin, "list_claims")
     assert listed["claims"][0]["id"] == claim["claim_id"]
+    assert listed["claims"][0]["verification_code"] == claim["verification_code"]
+    assert "claim_secret" not in listed["claims"][0]
+    assert "claim_secret_hash" not in listed["claims"][0]
     approved = call(admin, "approve_claim", {"claim_id": claim["claim_id"]})
     assert approved["status"] == "approved"
-    collected = call(agent, "collect_token", {"agent_id": "hotel-one", "claim_id": claim["claim_id"]})
+    with pytest.raises(ToolError, match="claim_secret"):
+        call(agent, "collect_token", {"agent_id": "hotel-one", "claim_id": claim["claim_id"]})
+    collected = call(agent, "collect_token", {
+        "agent_id": "hotel-one", "claim_id": claim["claim_id"], "claim_secret": claim["claim_secret"],
+    })
     token = collected["bot_token"]
     assert token.startswith("rc_bot_")
     assert token != created["bot_token"]
     beat = call(agent, "heartbeat", {"agent_id": "hotel-one", "bot_token": token})
     assert beat["agent_id"] == "hotel-one"
     with pytest.raises(ToolError, match="already collected"):
-        call(agent, "collect_token", {"agent_id": "hotel-one", "claim_id": claim["claim_id"]})
+        call(agent, "collect_token", {
+            "agent_id": "hotel-one", "claim_id": claim["claim_id"], "claim_secret": claim["claim_secret"],
+        })
+    dumped = json.dumps(audit_rows(store))
+    assert claim["claim_secret"] not in dumped
 
 
 def test_legacy_unclaimed_writable_when_require_false(store, monkeypatch):
@@ -122,12 +135,13 @@ def test_reissue_and_revoke_cli(store, db_path):
 
     reissued = run("token", "reissue", "hotel-one")
     assert reissued.returncode == 0, reissued.stderr
-    assert "collect_token" in reissued.stdout
+    assert "claim_agent" in reissued.stdout
     agent = create_server("agent", store)
     with pytest.raises(ToolError, match="bot_token"):
         call(agent, "heartbeat", {"agent_id": "hotel-one", "bot_token": old})
-    claims = store.list_claims("approved")
-    collected = store.collect_token("hotel-one", claims[0]["id"])
+    claim = store.claim_agent("hotel-one", "Reissue after lost token")
+    store.resolve_claim(claim["claim_id"], "approved")
+    collected = store.collect_token("hotel-one", claim["claim_id"], claim["claim_secret"])
     call(agent, "heartbeat", {"agent_id": "hotel-one", "bot_token": collected["bot_token"]})
     revoked = run("token", "revoke", "hotel-one")
     assert revoked.returncode == 0, revoked.stderr
@@ -184,3 +198,14 @@ def test_existing_database_gains_token_columns(store, db_path):
     assert "bot_claims" in tables
     backup = db_path.parent / "backups" / f"{db_path.name}.pre-0.6.0"
     assert backup.exists()
+
+
+def test_revoked_record_requires_token_when_require_false(store, monkeypatch):
+    monkeypatch.setenv("REQUIRE_BOT_TOKENS", "false")
+    created = store.register("hotel-one", SAMPLE)
+    store.revoke_bot_token("hotel-one")
+    agent = create_server("agent", store)
+    with pytest.raises(ToolError, match="bot_token"):
+        call(agent, "heartbeat", {"agent_id": "hotel-one"})
+    with pytest.raises(ToolError, match="bot_token"):
+        call(agent, "heartbeat", {"agent_id": "hotel-one", "bot_token": created["bot_token"]})

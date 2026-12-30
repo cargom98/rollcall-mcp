@@ -260,13 +260,13 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
 
     @tool
     def claim_agent(agent_id: str, note: str) -> dict[str, Any]:
-        """Request a bot token for an existing record that has none. Creates a pending owner review claim."""
+        """Request a bot token for an existing record that has none. Returns claim_id, a one-time claim_secret, and a verification_code."""
         return db.claim_agent(agent_id, note, actor=actor)
 
     @tool
-    def collect_token(agent_id: str, claim_id: int) -> dict[str, Any]:
-        """Collect a bot token once after the owner approved a claim or reissue."""
-        return db.collect_token(agent_id, claim_id, actor=actor)
+    def collect_token(agent_id: str, claim_id: int, claim_secret: str) -> dict[str, Any]:
+        """Collect a bot token once after the owner approved a claim. Requires the claim_secret from claim_agent."""
+        return db.collect_token(agent_id, claim_id, claim_secret, actor=actor)
 
     @tool
     def list_agents(status: Status | None = None, section: str | None = None) -> dict[str, Any]:

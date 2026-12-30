@@ -72,6 +72,8 @@ Admin keys are Worker secrets, not D1 rows. Local `admin_keys` are not copied by
 
 **`0003_bot_tokens.sql`** adds `bot_token_hash`, `bot_token_issued_at`, and `bot_token_revoked_at` on `agents`, plus `bot_claims`. Existing rows keep a NULL hash until the bot claims a token.
 
+**`0004_claim_secrets.sql`** adds `claim_secret_hash` and `verification_code` on `bot_claims`.
+
 `who_handles` runs `SELECT * FROM agents` and then loads all `route_feedback` plus recent `usage_outcomes`. That full scan is why D1 rows read grow with fleet size. See [Cloudflare costs](cloudflare-costs.md).
 
 ## Hybrid routing
@@ -99,7 +101,7 @@ Approving applies the proposed fields as `admin` and records `approve_change` in
 
 ## Bot identity
 
-The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. Existing rows with a NULL hash use `claim_agent`, owner approval, and `collect_token`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
+The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
 
 ## Rate limiting
 

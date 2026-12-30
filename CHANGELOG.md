@@ -5,11 +5,12 @@
 ### Added
 - Per-bot identity tokens on the local server and the Cloudflare Worker. The first `register_agent` returns a one-time `bot_token` (`rc_bot_` prefix). Only a SHA-256 hash is stored, with optional `BOT_TOKEN_PEPPER`.
 - Token checks on re-registration, `update_agent`, `heartbeat`, `report_usage`, `route_feedback`, and `get_my_record`. Failures are audited as `denied_bot_token`. `who_handles` stays open.
-- Claim flow for records that have no token: `claim_agent`, `collect_token`, `list_claims`, `approve_claim`, `reject_claim`.
-- Admin `reissue_bot_token` and `revoke_bot_token`. Owner CLI: `rollcall token reissue|revoke <agent_id>` and `rollcall claims list|approve|reject`.
-- `REQUIRE_BOT_TOKENS` (default true). Set it false during rollout of an existing fleet, then true.
-- SQLite upgrade adds token columns and `bot_claims`, and copies an existing database to `backups/<db>.pre-0.6.0` first. D1 migration `0003_bot_tokens.sql`.
-- Shared contract scenarios for issuance, wrong or missing tokens, `who_handles` without a token, and reissue.
+- Claim flow for records that have no token: `claim_agent`, `collect_token`, `list_claims`, `approve_claim`, `reject_claim`. Each `claim_agent` returns a one-time `claim_secret` (`rc_claim_` prefix) and a short `verification_code`. `collect_token` requires that secret. Only the secret hash is stored.
+- Competing claims stay independent, capped at 3 open claims per agent. Approving one claim rejects the other open claims for that agent. `list_claims` shows the verification code so the owner can confirm it with the real bot.
+- Admin `reissue_bot_token` and `revoke_bot_token`. Reissue revokes the current token; the bot must file a new claim with its own secret. Owner CLI: `rollcall token reissue|revoke <agent_id>` and `rollcall claims list|approve|reject`.
+- `REQUIRE_BOT_TOKENS` (default true). Set it false during rollout of an existing fleet, then true. Revoked records still cannot be written without a token.
+- SQLite upgrade adds token columns and `bot_claims`, and copies an existing database to `backups/<db>.pre-0.6.0` first. D1 migrations `0003_bot_tokens.sql` and `0004_claim_secrets.sql`.
+- Shared contract scenarios for issuance, wrong or missing tokens, `who_handles` without a token, claim secrets, competing claims, and reissue.
 
 ### Changed
 - Agent tools/list is 9. Admin read is 11. Admin manage is 29.

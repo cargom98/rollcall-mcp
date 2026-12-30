@@ -185,12 +185,27 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 created_at TEXT NOT NULL,
                 resolved_at TEXT,
                 resolved_by TEXT,
-                collected_at TEXT
+                collected_at TEXT,
+                claim_secret_hash TEXT,
+                verification_code TEXT
             )
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS bot_claims_status ON bot_claims(status, id)")
         conn.execute("CREATE INDEX IF NOT EXISTS bot_claims_agent ON bot_claims(agent_id, status)")
+    claim_columns = {row[1] for row in conn.execute("PRAGMA table_info(bot_claims)")}
+    if claim_columns:
+        if "claim_secret_hash" not in claim_columns:
+            conn.execute("ALTER TABLE bot_claims ADD COLUMN claim_secret_hash TEXT")
+        if "verification_code" not in claim_columns:
+            conn.execute("ALTER TABLE bot_claims ADD COLUMN verification_code TEXT")
+        conn.execute(
+            """
+            UPDATE bot_claims
+            SET status = 'rejected', resolved_at = COALESCE(resolved_at, created_at), resolved_by = 'admin'
+            WHERE status IN ('pending', 'approved') AND (claim_secret_hash IS NULL OR claim_secret_hash = '')
+            """
+        )
     if "pending_agent_changes" not in tables:
         conn.execute(
             """
@@ -755,20 +770,21 @@ class Store(AdminKeys):
                 invalid = True
         with self.transaction(write=True) as conn:
             row = conn.execute(
-                "SELECT bot_token_hash FROM agents WHERE agent_id = ?", (aid,)
+                "SELECT bot_token_hash, bot_token_revoked_at FROM agents WHERE agent_id = ?", (aid,)
             ).fetchone()
             if row is None:
                 if allow_missing_agent:
                     return
                 raise RollcallError("Agent is not registered.")
             stored = row["bot_token_hash"]
+            revoked = row["bot_token_revoked_at"]
             reason = None
             if stored:
                 if parsed is None:
                     reason = "missing" if not invalid else "mismatch"
                 elif not bot_tokens.tokens_match(parsed, stored):
                     reason = "mismatch"
-            elif bot_tokens.require_bot_tokens():
+            elif revoked or bot_tokens.require_bot_tokens():
                 reason = "unclaimed" if parsed is None and not invalid else "mismatch"
             if reason is None:
                 return
@@ -792,38 +808,39 @@ class Store(AdminKeys):
             self._get(conn, aid)
             if self._token_hash(conn, aid):
                 raise RollcallError("This agent already has a bot token.")
-            pending = conn.execute(
+            open_count = conn.execute(
                 """
-                SELECT id FROM bot_claims
-                WHERE agent_id = ? AND kind = 'claim' AND status = 'pending'
-                ORDER BY id DESC LIMIT 1
+                SELECT COUNT(*) FROM bot_claims
+                WHERE agent_id = ? AND status IN ('pending', 'approved')
                 """,
                 (aid,),
-            ).fetchone()
-            if pending:
-                return {
-                    "claim_id": pending["id"],
-                    "agent_id": aid,
-                    "status": "pending",
-                    "kind": "claim",
-                }
+            ).fetchone()[0]
+            if open_count >= bot_tokens.MAX_OPEN_CLAIMS:
+                raise RollcallError("This agent already has the maximum number of open claims.")
+            secret = bot_tokens.generate_claim_secret()
+            code = bot_tokens.verification_code(secret)
             stamp = self.stamp()
             cursor = conn.execute(
                 """
-                INSERT INTO bot_claims(agent_id, note, kind, status, created_at)
-                VALUES (?, ?, 'claim', 'pending', ?)
+                INSERT INTO bot_claims(
+                    agent_id, note, kind, status, created_at, claim_secret_hash, verification_code
+                )
+                VALUES (?, ?, 'claim', 'pending', ?, ?, ?)
                 """,
-                (aid, note, stamp),
+                (aid, note, stamp, bot_tokens.hash_token(secret), code),
             )
             self._audit(
                 conn, stamp, actor, aid, "claim_agent",
-                {"claim_id": cursor.lastrowid, "kind": "claim"},
+                {"claim_id": cursor.lastrowid, "kind": "claim", "verification_code": code},
             )
             return {
                 "claim_id": cursor.lastrowid,
                 "agent_id": aid,
                 "status": "pending",
                 "kind": "claim",
+                "claim_secret": secret,
+                "verification_code": code,
+                "claim_secret_notice": bot_tokens.CLAIM_SAVE_NOTICE,
             }
 
     def list_claims(self, status: str = "pending") -> list[dict[str, Any]]:
@@ -832,7 +849,8 @@ class Store(AdminKeys):
             return [
                 dict(r) for r in conn.execute(
                     """
-                    SELECT id, agent_id, note, kind, status, created_at, resolved_at, resolved_by, collected_at
+                    SELECT id, agent_id, note, kind, status, verification_code,
+                           created_at, resolved_at, resolved_by, collected_at
                     FROM bot_claims WHERE status = ? ORDER BY id
                     """,
                     (wanted,),
@@ -858,6 +876,8 @@ class Store(AdminKeys):
                 raise RollcallError("Claim is already resolved.")
             if decision == "approved" and self._token_hash(conn, row["agent_id"]):
                 raise RollcallError("This agent already has a bot token.")
+            if decision == "approved" and not row["claim_secret_hash"]:
+                raise RollcallError("Claim is missing a collect secret.")
             stamp = self.stamp()
             conn.execute(
                 """
@@ -867,6 +887,15 @@ class Store(AdminKeys):
                 """,
                 (decision, stamp, claim_id),
             )
+            if decision == "approved":
+                conn.execute(
+                    """
+                    UPDATE bot_claims
+                    SET status = 'rejected', resolved_at = ?, resolved_by = 'admin'
+                    WHERE agent_id = ? AND id != ? AND status IN ('pending', 'approved')
+                    """,
+                    (stamp, row["agent_id"], claim_id),
+                )
             self._audit(
                 conn, stamp, "admin", row["agent_id"],
                 "approve_claim" if decision == "approved" else "reject_claim",
@@ -879,30 +908,54 @@ class Store(AdminKeys):
                 "kind": row["kind"],
             }
 
-    def collect_token(self, aid: str, claim_id: int, *, actor: str = "agent") -> dict[str, Any]:
+    def collect_token(
+        self, aid: str, claim_id: int, claim_secret: str | None, *, actor: str = "agent"
+    ) -> dict[str, Any]:
         aid = v.agent_id(aid)
         claim_id = v.integer(claim_id, "claim_id", 1, 1_000_000_000)
+        parsed = None
+        invalid = False
+        if claim_secret is not None:
+            try:
+                parsed = bot_tokens.parse_claim_secret(claim_secret)
+            except RollcallError:
+                invalid = True
         with self.transaction(write=True) as conn:
             self._get(conn, aid)
             row = conn.execute("SELECT * FROM bot_claims WHERE id = ?", (claim_id,)).fetchone()
-            if row is None or row["agent_id"] != aid:
-                raise RollcallError("Claim was not found.")
-            if row["status"] == "collected":
-                raise RollcallError("This token was already collected.")
-            if row["status"] != "approved":
-                raise RollcallError("Claim is not approved.")
-            if row["kind"] == "claim" and self._token_hash(conn, aid):
-                raise RollcallError("This agent already has a bot token.")
             stamp = self.stamp()
-            token = self._issue_token(conn, aid, stamp, actor)
-            conn.execute(
+            reason = None
+            if row is None or row["agent_id"] != aid:
+                reason = "missing_claim"
+            elif not row["claim_secret_hash"]:
+                reason = "missing_secret"
+            elif parsed is None:
+                reason = "missing" if not invalid else "mismatch"
+            elif not bot_tokens.tokens_match(parsed, row["claim_secret_hash"]):
+                reason = "mismatch"
+            elif row["status"] == "collected":
+                raise RollcallError("This token was already collected.")
+            elif row["status"] != "approved":
+                raise RollcallError("Claim is not approved.")
+            elif self._token_hash(conn, aid):
+                raise RollcallError("This agent already has a bot token.")
+            if reason is not None:
+                self._audit(
+                    conn, stamp, actor, aid, "claim_secret",
+                    {"decision": "denied_claim_secret", "claim_id": claim_id, "reason": reason},
+                )
+                raise RollcallError("claim_secret is required and must match this claim.")
+            updated = conn.execute(
                 """
                 UPDATE bot_claims
                 SET status = 'collected', collected_at = ?
-                WHERE id = ?
+                WHERE id = ? AND agent_id = ? AND status = 'approved'
                 """,
-                (stamp, claim_id),
+                (stamp, claim_id, aid),
             )
+            if updated.rowcount != 1:
+                raise RollcallError("This token was already collected.")
+            token = self._issue_token(conn, aid, stamp, actor)
             self._audit(
                 conn, stamp, actor, aid, "collect_token",
                 {"claim_id": claim_id, "kind": row["kind"]},
@@ -938,23 +991,11 @@ class Store(AdminKeys):
                 """,
                 (stamp, aid),
             )
-            cursor = conn.execute(
-                """
-                INSERT INTO bot_claims(agent_id, note, kind, status, created_at, resolved_at, resolved_by)
-                VALUES (?, 'reissue', 'reissue', 'approved', ?, ?, 'admin')
-                """,
-                (aid, stamp, stamp),
-            )
-            self._audit(
-                conn, stamp, "admin", aid, "reissue_bot_token",
-                {"claim_id": cursor.lastrowid},
-            )
+            self._audit(conn, stamp, "admin", aid, "reissue_bot_token", {"revoked": True})
             return {
                 "agent_id": aid,
-                "claim_id": cursor.lastrowid,
-                "status": "approved",
-                "kind": "reissue",
-                "collect": "Call collect_token with this agent_id and claim_id to receive the new token once.",
+                "revoked": True,
+                "next": "The bot must call claim_agent, wait for owner approval, then collect_token with its claim_secret.",
             }
 
     def revoke_bot_token(

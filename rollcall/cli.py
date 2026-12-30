@@ -138,8 +138,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "reissue":
                 result = store.reissue_bot_token(args.agent_id)
                 print(
-                    f"Reissued token for {result['agent_id']}. "
-                    f"Claim {result['claim_id']} is ready for collect_token."
+                    f"Revoked the bot token for {result['agent_id']}. "
+                    "The bot must call claim_agent, then collect_token after approval."
                 )
             else:
                 store.revoke_bot_token(args.agent_id)
@@ -152,10 +152,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not items:
                     print("No pending claims." if args.status == "pending" else "No matching claims.")
                 else:
-                    print("ID\tAGENT_ID\tKIND\tSTATUS\tCREATED_AT")
+                    print("ID\tAGENT_ID\tKIND\tSTATUS\tCODE\tCREATED_AT")
                     for item in items:
-                        print("\t".join(str(item[k]) for k in (
-                            "id", "agent_id", "kind", "status", "created_at",
+                        print("\t".join(str(item[k] or "-") for k in (
+                            "id", "agent_id", "kind", "status", "verification_code", "created_at",
                         )))
             else:
                 if args.claim_id is None:

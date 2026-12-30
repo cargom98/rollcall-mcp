@@ -114,7 +114,7 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall pending approve <change_id>
     /workspace/rollcall/venv/bin/rollcall pending reject <change_id>
     /workspace/rollcall/venv/bin/rollcall claims list
-    /workspace/rollcall/venv/bin/rollcall claims approve <claim_id>
+    /workspace/rollcall/venv/bin/rollcall claims approve <claim_id>   # confirm verification_code with the bot first
     /workspace/rollcall/venv/bin/rollcall claims reject <claim_id>
     /workspace/rollcall/venv/bin/rollcall token reissue <agent_id>
     /workspace/rollcall/venv/bin/rollcall token revoke <agent_id>
@@ -134,8 +134,8 @@ Exports go to stdout. They contain the full inventory, so save them only to a pr
 | who_handles(request) | Returns verdict (match, weak_match, or no_match), matching (hybrid or lexical), up to three active bots, and a top-level next_step. Each match has agent_id, name, purpose, score, confidence (strong or weak), matched_terms, reason, next_step, and warnings. It never returns connectors, accounts, or other access. For no_match, next_step is "No registered bot handles this. Ask Carlos before creating a new bot." Does not require a bot token. |
 | route_feedback(agent_id, request, outcome, bot_token?) | Records whether a routed request was mine, not_mine, or partial for that bot. Stored and audited; later similar requests boost or penalize that bot. Requires `bot_token` once the record has one. |
 | get_my_record(agent_id, bot_token?) | Returns the record for the supplied ID, plus quality_hints. Requires `bot_token` once the record has one, so a bot cannot read another bot's connectors. |
-| claim_agent(agent_id, note) | For an existing record that has no token, creates a pending owner-review claim and returns `claim_id`. |
-| collect_token(agent_id, claim_id) | After the owner approves a claim or reissue, returns the new `bot_token` once and marks the claim collected. |
+| claim_agent(agent_id, note) | For an existing record that has no token, creates its own pending claim and returns `claim_id`, a one-time `claim_secret`, and a short `verification_code`. Each call is independent. At most 3 open claims per agent. |
+| collect_token(agent_id, claim_id, claim_secret) | After the owner approves that claim, returns the new `bot_token` once. Requires the matching `claim_secret`. Guessing `claim_id` is not enough. |
 
 The client should send only the fields it intends to set. Null values are rejected.
 
@@ -158,10 +158,10 @@ The client should send only the fields it intends to set. Null values are reject
 | list_pending_changes(status='pending') | Lists queued profile changes. Status may be pending, approved, rejected, or superseded. |
 | approve_pending_change(change_id) | Applies a queued profile change to the bot. Manage scope only. |
 | reject_pending_change(change_id) | Rejects a queued profile change and leaves the bot record unchanged. Manage scope only. |
-| list_claims(status='pending') | Lists bot-token claims. Status may be pending, approved, rejected, or collected. Read and manage. |
-| approve_claim(claim_id) | Approves a claim so the bot can collect its token once. Manage scope only. |
+| list_claims(status='pending') | Lists bot-token claims, including `verification_code`. Never returns `claim_secret` or its hash. Status may be pending, approved, rejected, or collected. Read and manage. |
+| approve_claim(claim_id) | Approves one claim so that bot can collect its token once, and rejects the other open claims for the same agent. Confirm `verification_code` with the real bot first. Manage scope only. |
 | reject_claim(claim_id) | Rejects a claim and leaves the record without a token. Manage scope only. |
-| reissue_bot_token(agent_id) | Revokes the current hash and creates an approved collectable reissue. Manage scope only. The new token is not returned to the admin caller. |
+| reissue_bot_token(agent_id) | Revokes the current hash. The bot must file a new `claim_agent` with its own secret. Manage scope only. |
 | revoke_bot_token(agent_id) | Revokes the current token without issuing a replacement. Manage scope only. |
 
 The admin connector exposes only the tools permitted by its key. A read key cannot call approve_agent, reject_agent, retire_agent, approve_pending_change, reject_pending_change, approve_claim, reject_claim, reissue_bot_token, or revoke_bot_token, even if the client requests one of those tools directly. A manage key also sees the nine agent tools.
@@ -176,7 +176,7 @@ The admin connector exposes only the tools permitted by its key. A read key cann
 - **route_feedback**: routing feedback with agent_id, request, outcome, and time.
 - **embedding_cache**: cached embedding vectors keyed by model and content hash.
 - **pending_agent_changes**: queued profile diffs for active bots. Status is pending, approved, rejected, or superseded. Existing databases gain this table automatically.
-- **bot_claims**: pending, approved, rejected, or collected token claims and reissues. The table never stores a plaintext token.
+- **bot_claims**: pending, approved, rejected, or collected token claims. Stores `claim_secret_hash` and the non-secret `verification_code`. Never stores the plaintext secret.
 - **agents.bot_token_hash**: SHA-256 of the bot token, optionally mixed with `BOT_TOKEN_PEPPER`. The hash is never returned by tools or exports.
 
 Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way. Upgrading to 0.6.0 adds token hash columns and `bot_claims`. If the database already has agent rows, rollcall copies it to `backups/<db>.pre-0.6.0` before altering the schema.
@@ -189,11 +189,11 @@ Hosts such as Grok Bot share one MCP connector and one OAuth sign-in across ever
 
 **Enforcement.** After a record has a token, `register_agent` re-registration, `update_agent`, `heartbeat`, `report_usage`, `route_feedback`, and `get_my_record` require a matching `bot_token`. A missing or wrong token is refused and audited as `denied_bot_token`. `who_handles` stays open and does not take a token.
 
-**Existing records.** A record created before 0.6.0 has no token. The bot calls `claim_agent(agent_id, note)`. That creates a pending claim and returns `claim_id`. The owner lists claims with `list_claims` or `rollcall claims list`, then approves or rejects. After approval the bot calls `collect_token(agent_id, claim_id)` and receives the token once. A second collect is refused.
+**Existing records.** A record created before 0.6.0 has no token. The bot calls `claim_agent(agent_id, note)`. That creates an independent pending claim and returns `claim_id`, `claim_secret`, and `verification_code` once. Only the SHA-256 hash of the secret is stored. The owner lists claims with `list_claims` or `rollcall claims list`, confirms the verification code with the real bot, then approves or rejects. Approving one claim rejects the other open claims for that agent. After approval the bot calls `collect_token(agent_id, claim_id, claim_secret)` and receives the token once. A missing or wrong secret is refused and audited as `denied_claim_secret`. A second collect is refused.
 
-**Lost tokens.** `reissue_bot_token` or `rollcall token reissue <agent_id>` revokes the old hash and creates an approved reissue claim. The bot collects the new token with `collect_token`. `revoke_bot_token` or `rollcall token revoke <agent_id>` revokes without a replacement.
+**Lost tokens.** `reissue_bot_token` or `rollcall token reissue <agent_id>` revokes the old hash. The bot then files a new `claim_agent` with its own secret, the owner approves after checking the verification code, and the bot collects with `collect_token`. `revoke_bot_token` or `rollcall token revoke <agent_id>` revokes without a replacement. A revoked record cannot be written without a token, even when `REQUIRE_BOT_TOKENS` is false.
 
-**REQUIRE_BOT_TOKENS.** Default is true. Unclaimed records cannot be written or read with `get_my_record` until they claim. For a live fleet, set `REQUIRE_BOT_TOKENS=false` during rollout so unclaimed records stay writable, have every bot claim and collect, then set it back to true.
+**REQUIRE_BOT_TOKENS.** Default is true. Unclaimed records that never had a token cannot be written or read with `get_my_record` until they claim. For a live fleet, set `REQUIRE_BOT_TOKENS=false` during rollout so those never-tokened records stay writable, have every bot claim and collect, then set it back to true. Revoked records still need a collected token.
 
 **Grok Bot.** Each bot saves its token in its own bot store (`/cursor/stores/<its store id>`), not `/workspace`, and passes it as the `bot_token` argument. The token appears in that bot's own transcript. Host-attested identity would be stronger if a host offers it.
 

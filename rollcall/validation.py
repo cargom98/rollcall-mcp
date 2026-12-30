@@ -37,6 +37,7 @@ TEXT_LIMITS = {
     "error_kind": 120,
     "outcome": 16,
     "bot_token": 128,
+    "claim_secret": 128,
     "note": 500,
     "caller_agent_id": 128,
     "change_id": 128,
@@ -138,7 +139,7 @@ SECRET_COMPACT = (
 KNOWN_FIELDS = set(TEXT_LIMITS) | set(PROFILE_FIELDS) | {
     "agent_id", "count", "days", "threshold", "status", "format",
     "outcome", "error_kind", "change_id", "caller_agent_id", "admin_agent_id",
-    "bot_token", "note", "claim_id",
+    "bot_token", "claim_secret", "note", "claim_id",
 }
 # Identifier fields are validated as ids, never with the free-text secret heuristic.
 ID_FIELDS = frozenset({
@@ -276,7 +277,7 @@ def screen(value: Any, field: str = "input") -> None:
                 )
                 if is_id_field(label):
                     validate_id_value(cleaned, label)
-                elif label != "bot_token" and (
+                elif label not in {"bot_token", "claim_secret"} and (
                     looks_like_secret(cleaned, allow_uuid=label == "agent_id") or looks_like_secret(
                         "".join(c if unicodedata.category(c) != "Cc" else " " for c in cleaned),
                         allow_uuid=label == "agent_id",
@@ -286,7 +287,7 @@ def screen(value: Any, field: str = "input") -> None:
                 raise RollcallError(f"{label}: control characters and line breaks are not allowed.")
             if is_id_field(label):
                 validate_id_value(v, label)
-            elif label != "bot_token" and looks_like_secret(v, allow_uuid=label == "agent_id"):
+            elif label not in {"bot_token", "claim_secret"} and looks_like_secret(v, allow_uuid=label == "agent_id"):
                 raise RollcallError(f"{label}: possible secret rejected. Store labels only.")
         elif isinstance(v, dict):
             for k, item in v.items():

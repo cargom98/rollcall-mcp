@@ -23,6 +23,7 @@ export const TEXT_LIMITS: Record<string, number> = {
   error_kind: 120,
   outcome: 16,
   bot_token: 128,
+  claim_secret: 128,
   note: 500,
   caller_agent_id: 128,
   change_id: 128,
@@ -126,6 +127,7 @@ const KNOWN_FIELDS = new Set([
   "caller_agent_id",
   "admin_agent_id",
   "bot_token",
+  "claim_secret",
   "note",
   "claim_id",
 ]);
@@ -269,6 +271,7 @@ export function screen(value: unknown, field = "input"): void {
           validateIdValue(cleaned, label);
         } else if (
           label !== "bot_token" &&
+          label !== "claim_secret" &&
           (looksLikeSecret(cleaned, label === "agent_id") ||
             looksLikeSecret(spaced, label === "agent_id"))
         ) {
@@ -278,7 +281,7 @@ export function screen(value: unknown, field = "input"): void {
       }
       if (isIdField(label)) {
         validateIdValue(v, label);
-      } else if (label !== "bot_token" && looksLikeSecret(v, label === "agent_id")) {
+      } else if (label !== "bot_token" && label !== "claim_secret" && looksLikeSecret(v, label === "agent_id")) {
         throw new RollcallError(`${label}: possible secret rejected. Store labels only.`);
       }
     } else if (v && typeof v === "object" && !Array.isArray(v)) {

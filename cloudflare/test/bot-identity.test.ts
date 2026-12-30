@@ -76,20 +76,81 @@ describe("bot identity tokens", () => {
       await callTool(CONNECTOR, "claim_agent", { agent_id: "hotel-one", note: "Existing fleet bot" }),
     );
     const claimId = (claim.data as { claim_id: number }).claim_id;
+    const claimSecret = (claim.data as { claim_secret: string }).claim_secret;
+    const code = (claim.data as { verification_code: string }).verification_code;
+    expect(claimSecret.startsWith("rc_claim_")).toBe(true);
     const listed = toolPayload(await callTool(ADMIN_READ, "list_claims", {}));
-    expect((listed.data as { claims: { id: number }[] }).claims[0].id).toBe(claimId);
+    const listedClaim = (listed.data as { claims: { id: number; verification_code: string; claim_secret?: string }[] }).claims[0];
+    expect(listedClaim.id).toBe(claimId);
+    expect(listedClaim.verification_code).toBe(code);
+    expect(listedClaim.claim_secret).toBeUndefined();
+    expect(JSON.stringify(listed.data)).not.toContain("claim_secret_hash");
     const approved = toolPayload(await callTool(ADMIN, "approve_claim", { claim_id: claimId }));
     expect((approved.data as { status: string }).status).toBe("approved");
-    const collected = toolPayload(
+    const guessed = toolPayload(
       await callTool(CONNECTOR, "collect_token", { agent_id: "hotel-one", claim_id: claimId }),
+    );
+    expect(guessed.isError).toBe(true);
+    const collected = toolPayload(
+      await callTool(CONNECTOR, "collect_token", { agent_id: "hotel-one", claim_id: claimId, claim_secret: claimSecret }),
     );
     const token = (collected.data as { bot_token: string }).bot_token;
     const beat = toolPayload(await callTool(CONNECTOR, "heartbeat", { agent_id: "hotel-one", bot_token: token }));
     expect(beat.isError).toBeFalsy();
     const again = toolPayload(
-      await callTool(CONNECTOR, "collect_token", { agent_id: "hotel-one", claim_id: claimId }),
+      await callTool(CONNECTOR, "collect_token", { agent_id: "hotel-one", claim_id: claimId, claim_secret: claimSecret }),
     );
     expect(again.isError).toBe(true);
+  });
+
+  it("keeps competing claims separate and rejects the rest on approval", async () => {
+    toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    await clearToken();
+    const first = toolPayload(await callTool(CONNECTOR, "claim_agent", { agent_id: "hotel-one", note: "First" }));
+    const second = toolPayload(await callTool(CONNECTOR, "claim_agent", { agent_id: "hotel-one", note: "Second" }));
+    const firstId = (first.data as { claim_id: number }).claim_id;
+    const secondId = (second.data as { claim_id: number }).claim_id;
+    expect(firstId).not.toBe(secondId);
+    toolPayload(await callTool(ADMIN, "approve_claim", { claim_id: secondId }));
+    const rejected = toolPayload(await callTool(ADMIN_READ, "list_claims", { status: "rejected" }));
+    expect((rejected.data as { claims: { id: number }[] }).claims[0].id).toBe(firstId);
+    const stolen = toolPayload(
+      await callTool(CONNECTOR, "collect_token", {
+        agent_id: "hotel-one",
+        claim_id: firstId,
+        claim_secret: (first.data as { claim_secret: string }).claim_secret,
+      }),
+    );
+    expect(stolen.isError).toBe(true);
+    const collected = toolPayload(
+      await callTool(CONNECTOR, "collect_token", {
+        agent_id: "hotel-one",
+        claim_id: secondId,
+        claim_secret: (second.data as { claim_secret: string }).claim_secret,
+      }),
+    );
+    expect(collected.isError).toBeFalsy();
+  });
+
+  it("requires a new claim with a secret after reissue", async () => {
+    const created = toolPayload(await callTool(CONNECTOR, "register_agent", SAMPLE));
+    const old = (created.data as { bot_token: string }).bot_token;
+    const reissued = toolPayload(await callTool(ADMIN, "reissue_bot_token", { agent_id: "hotel-one" }));
+    expect((reissued.data as { revoked: boolean }).revoked).toBe(true);
+    expect((reissued.data as { claim_id?: number }).claim_id).toBeUndefined();
+    const denied = toolPayload(await callTool(CONNECTOR, "heartbeat", { agent_id: "hotel-one", bot_token: old }));
+    expect(denied.isError).toBe(true);
+    const claim = toolPayload(await callTool(CONNECTOR, "claim_agent", { agent_id: "hotel-one", note: "After reissue" }));
+    const claimId = (claim.data as { claim_id: number }).claim_id;
+    toolPayload(await callTool(ADMIN, "approve_claim", { claim_id: claimId }));
+    const collected = toolPayload(
+      await callTool(CONNECTOR, "collect_token", {
+        agent_id: "hotel-one",
+        claim_id: claimId,
+        claim_secret: (claim.data as { claim_secret: string }).claim_secret,
+      }),
+    );
+    expect(collected.isError).toBeFalsy();
   });
 
   it("lets who_handles run without a bot token", async () => {

@@ -248,16 +248,16 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
 
   add(
     "claim_agent",
-    "Request a bot token for an existing record that has none. Creates a pending owner review claim.",
+    "Request a bot token for an existing record that has none. Returns claim_id, a one-time claim_secret, and a verification_code.",
     { agent_id: z.string(), note: z.string() },
     (args) => store.claimAgent(String(args.agent_id), String(args.note), role),
   );
 
   add(
     "collect_token",
-    "Collect a bot token once after the owner approved a claim or reissue.",
-    { agent_id: z.string(), claim_id: z.number().int() },
-    (args) => store.collectToken(String(args.agent_id), Number(args.claim_id), role),
+    "Collect a bot token once after the owner approved a claim. Requires the claim_secret from claim_agent.",
+    { agent_id: z.string(), claim_id: z.number().int(), claim_secret: z.string() },
+    (args) => store.collectToken(String(args.agent_id), Number(args.claim_id), args.claim_secret, role),
   );
 
   add(

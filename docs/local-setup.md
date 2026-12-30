@@ -171,14 +171,14 @@ Opening the database creates `pending_agent_changes` if it is missing. The upgra
 
 ## Bot identity
 
-The first `register_agent` returns `bot_token` once. The bot saves it in private storage and sends it on later writes and `get_my_record`. Existing records without a token use `claim_agent`, owner approval, then `collect_token`. See the Bot identity section in the README.
+The first `register_agent` returns `bot_token` once. The bot saves it in private storage and sends it on later writes and `get_my_record`. Existing records without a token use `claim_agent`, owner approval after checking `verification_code`, then `collect_token` with `claim_secret`. See the Bot identity section in the README.
 
-For a fleet that already has records, set `REQUIRE_BOT_TOKENS=false`, upgrade, have each bot claim and collect, then set `REQUIRE_BOT_TOKENS=true`. On Grok Bot, each bot stores the token in `/cursor/stores/<its store id>`, not `/workspace`.
+For a fleet that already has records, set `REQUIRE_BOT_TOKENS=false`, upgrade, have each bot claim and collect, then set `REQUIRE_BOT_TOKENS=true`. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
 
 Bot registration prompt snippet:
 
 ```
-Register with rollcall using your own agent_id. On the first register_agent response, save bot_token in your private bot store. Never write it to /workspace, shared folders, chat, or logs. Pass bot_token on later register_agent, update_agent, heartbeat, report_usage, get_my_record, and route_feedback calls. If your record has no token, call claim_agent, wait for owner approval, then collect_token once.
+Register with rollcall using your own agent_id. On the first register_agent response, save bot_token in your private bot store. Never write it to /workspace, shared folders, chat, or logs. Pass bot_token on later register_agent, update_agent, heartbeat, report_usage, get_my_record, and route_feedback calls. If your record has no token, call claim_agent, save claim_secret in your private bot store, tell the owner only the verification_code, wait for approval, then collect_token with agent_id, claim_id, and claim_secret.
 ```
 
 `eval` scores `evals/routing.yaml` in a temporary database. It does not use the live inventory. `--file` points at another evaluation file.

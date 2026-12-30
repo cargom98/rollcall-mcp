@@ -87,7 +87,7 @@ tools:
     required: [agent_id, note]
   collect_token:
     scopes: [agent, admin_manage]
-    required: [agent_id, claim_id]
+    required: [agent_id, claim_id, claim_secret]
   list_agents:
     scopes: [admin_read, admin_manage]
     required: []
@@ -457,10 +457,7 @@ scenarios:
           agent_id: hotel-one
         expect:
           agent_id: hotel-one
-          status: approved
-          kind: reissue
-        save:
-          claim_id: claim_id
+          revoked: true
       - scope: agent
         tool: heartbeat
         args:
@@ -469,10 +466,35 @@ scenarios:
         expect:
           error: true
       - scope: agent
+        tool: claim_agent
+        args:
+          agent_id: hotel-one
+          note: Reissue after lost token
+        expect:
+          status: pending
+          kind: claim
+        save:
+          claim_id: claim_id
+          claim_secret: claim_secret
+      - scope: admin_manage
+        tool: approve_claim
+        args:
+          claim_id: $claim_id
+        expect:
+          status: approved
+      - scope: agent
         tool: collect_token
         args:
           agent_id: hotel-one
           claim_id: $claim_id
+        expect:
+          error: true
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $claim_id
+          claim_secret: $claim_secret
         expect:
           agent_id: hotel-one
         save:
@@ -489,8 +511,140 @@ scenarios:
         args:
           agent_id: hotel-one
           claim_id: $claim_id
+          claim_secret: $claim_secret
         expect:
           error: true
+  - name: collect_token without claim_secret is denied
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+      - scope: admin_manage
+        tool: reissue_bot_token
+        args:
+          agent_id: hotel-one
+        expect:
+          revoked: true
+      - scope: agent
+        tool: claim_agent
+        args:
+          agent_id: hotel-one
+          note: Need a token
+        expect:
+          status: pending
+        save:
+          claim_id: claim_id
+          claim_secret: claim_secret
+      - scope: admin_manage
+        tool: approve_claim
+        args:
+          claim_id: $claim_id
+        expect:
+          status: approved
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $claim_id
+        expect:
+          error: true
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $claim_id
+          claim_secret: rc_claim_wrongsecretvalue000000000000000000
+        expect:
+          error: true
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $claim_id
+          claim_secret: $claim_secret
+        expect:
+          agent_id: hotel-one
+  - name: competing claims stay separate
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+      - scope: admin_manage
+        tool: reissue_bot_token
+        args:
+          agent_id: hotel-one
+        expect:
+          revoked: true
+      - scope: agent
+        tool: claim_agent
+        args:
+          agent_id: hotel-one
+          note: First claimant
+        expect:
+          status: pending
+        save:
+          first_id: claim_id
+          first_secret: claim_secret
+          first_code: verification_code
+      - scope: agent
+        tool: claim_agent
+        args:
+          agent_id: hotel-one
+          note: Second claimant
+        expect:
+          status: pending
+        save:
+          second_id: claim_id
+          second_secret: claim_secret
+      - scope: admin_read
+        tool: list_claims
+        args: {}
+        expect:
+          claims.0.id: $first_id
+          claims.0.verification_code: $first_code
+          claims.1.id: $second_id
+      - scope: admin_manage
+        tool: approve_claim
+        args:
+          claim_id: $second_id
+        expect:
+          status: approved
+      - scope: admin_read
+        tool: list_claims
+        args:
+          status: rejected
+        expect:
+          claims.0.id: $first_id
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $first_id
+          claim_secret: $first_secret
+        expect:
+          error: true
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $second_id
+          claim_secret: $second_secret
+        expect:
+          agent_id: hotel-one
   - name: uuid admin binding succeeds
     bind_admin: "00000000-1111-2222-3333-444444444444"
     steps:
