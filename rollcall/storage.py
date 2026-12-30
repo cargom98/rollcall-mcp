@@ -920,6 +920,8 @@ class Store(AdminKeys):
                 parsed = bot_tokens.parse_claim_secret(claim_secret)
             except RollcallError:
                 invalid = True
+        denied = False
+        collected: dict[str, Any] | None = None
         with self.transaction(write=True) as conn:
             self._get(conn, aid)
             row = conn.execute("SELECT * FROM bot_claims WHERE id = ?", (claim_id,)).fetchone()
@@ -944,28 +946,33 @@ class Store(AdminKeys):
                     conn, stamp, actor, aid, "claim_secret",
                     {"decision": "denied_claim_secret", "claim_id": claim_id, "reason": reason},
                 )
-                raise RollcallError("claim_secret is required and must match this claim.")
-            updated = conn.execute(
-                """
-                UPDATE bot_claims
-                SET status = 'collected', collected_at = ?
-                WHERE id = ? AND agent_id = ? AND status = 'approved'
-                """,
-                (stamp, claim_id, aid),
-            )
-            if updated.rowcount != 1:
-                raise RollcallError("This token was already collected.")
-            token = self._issue_token(conn, aid, stamp, actor)
-            self._audit(
-                conn, stamp, actor, aid, "collect_token",
-                {"claim_id": claim_id, "kind": row["kind"]},
-            )
-            return {
-                "agent_id": aid,
-                "claim_id": claim_id,
-                "bot_token": token,
-                "bot_token_notice": bot_tokens.SAVE_NOTICE,
-            }
+                denied = True
+            else:
+                updated = conn.execute(
+                    """
+                    UPDATE bot_claims
+                    SET status = 'collected', collected_at = ?
+                    WHERE id = ? AND agent_id = ? AND status = 'approved'
+                    """,
+                    (stamp, claim_id, aid),
+                )
+                if updated.rowcount != 1:
+                    raise RollcallError("This token was already collected.")
+                token = self._issue_token(conn, aid, stamp, actor)
+                self._audit(
+                    conn, stamp, actor, aid, "collect_token",
+                    {"claim_id": claim_id, "kind": row["kind"]},
+                )
+                collected = {
+                    "agent_id": aid,
+                    "claim_id": claim_id,
+                    "bot_token": token,
+                    "bot_token_notice": bot_tokens.SAVE_NOTICE,
+                }
+        if denied:
+            raise RollcallError("claim_secret is required and must match this claim.")
+        assert collected is not None
+        return collected
 
     def reissue_bot_token(
         self, aid: str, *, admin_digest: str | None = None

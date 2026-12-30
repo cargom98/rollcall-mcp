@@ -6,6 +6,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from rollcall.server import create_server
 from rollcall.storage import Store
+from rollcall.validation import RollcallError
 
 
 SAMPLE = dict(
@@ -107,6 +108,33 @@ def test_claim_flow_end_to_end(store, monkeypatch):
         })
     dumped = json.dumps(audit_rows(store))
     assert claim["claim_secret"] not in dumped
+
+
+def test_denied_claim_secret_audit_persists(store, monkeypatch):
+    agent = create_server("agent", store)
+    call(agent, "register_agent", {"agent_id": "hotel-one", **SAMPLE})
+    clear_token(store)
+    claim = call(agent, "claim_agent", {"agent_id": "hotel-one", "note": "Existing fleet bot"})
+    key = store.create_admin_key("manager", "manage")
+    monkeypatch.setenv("ROLLCALL_ADMIN_KEY", key)
+    admin = create_server("admin", store)
+    call(admin, "approve_claim", {"claim_id": claim["claim_id"]})
+    with pytest.raises(ToolError, match="claim_secret"):
+        call(agent, "collect_token", {
+            "agent_id": "hotel-one",
+            "claim_id": claim["claim_id"],
+            "claim_secret": "rc_claim_wrongsecretvalue000000000000000000",
+        })
+    with pytest.raises(RollcallError, match="claim_secret"):
+        store.collect_token("hotel-one", claim["claim_id"], None)
+    decisions = [row["changes"] for row in audit_rows(store) if row["action"] == "claim_secret"]
+    assert len(decisions) >= 2
+    assert all(item["decision"] == "denied_claim_secret" for item in decisions)
+    assert claim["claim_secret"] not in json.dumps(audit_rows(store))
+    collected = call(agent, "collect_token", {
+        "agent_id": "hotel-one", "claim_id": claim["claim_id"], "claim_secret": claim["claim_secret"],
+    })
+    assert collected["bot_token"].startswith("rc_bot_")
 
 
 def test_legacy_unclaimed_writable_when_require_false(store, monkeypatch):
