@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-30)
 
 ### Added
 - Per-bot identity tokens on the local server and the Cloudflare Worker. The first `register_agent` returns a one-time `bot_token` (`rc_bot_` prefix). Only a SHA-256 hash is stored, with optional `BOT_TOKEN_PEPPER`.
