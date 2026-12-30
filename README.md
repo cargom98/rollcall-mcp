@@ -2,12 +2,23 @@
 
 rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, registers its purpose and the access it says it has, and keeps that record current. The owner approves new bots and reviews the fleet. Every connection starts a separate process; all processes share one SQLite database.
 
-Version 0.4.1. Runs on Linux with Python 3.11 or later.
+Version 0.5.0. Runs on Linux with Python 3.11 or later.
 
 ## Choose how to run rollcall
 
 - **Local stdio (Python).** Bots on this machine start `rollcall serve` and share one SQLite database. Follow [docs/local-setup.md](docs/local-setup.md).
 - **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Architecture is in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). OAuth, GitHub app setup, and connector URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Monthly cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local Worker development is covered at the end of the local setup guide.
+
+| | Local stdio | Cloudflare Worker |
+| --- | --- | --- |
+| Transport | MCP stdio; each connector starts its own process | Streamable HTTP at `/mcp` |
+| Storage | SQLite file (`ROLLCALL_DB`) | D1 |
+| Auth | Agent role needs no key. Admin role needs a hashed `ROLLCALL_ADMIN_KEY`. | OAuth 2.1, or static Bearer keys while `ALLOW_STATIC_KEYS` is true |
+| Scopes | Agent tools, admin `read`, admin `manage` | `agent`, `admin:read`, `admin:manage` |
+| Approval lock | Agent `register_agent` / `update_agent` on an active bot queues a pending change | Same queue and tools |
+| Rate limits | None. Stdio is a local process started by the client. | Per IP and per credential; HTTP 429 with `Retry-After` |
+| Embeddings | Local fastembed `BAAI/bge-small-en-v1.5` | Workers AI `@cf/baai/bge-small-en-v1.5` |
+| Cost | Local CPU and disk only | Cloudflare Workers, D1, KV, and Workers AI usage |
 
 The rest of this README is the shared reference: tools, data model, routing, and limits.
 
@@ -79,8 +90,8 @@ Create keys from the owner's shell:
     /workspace/rollcall/venv/bin/rollcall admin-key list
     /workspace/rollcall/venv/bin/rollcall admin-key revoke --label inventory-reader
 
-- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, and connector_health.
-- **manage**: exposes all read tools plus approve_agent, reject_agent, and retire_agent.
+- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, and list_pending_changes.
+- **manage**: exposes all agent tools plus all read tools, and approve_agent, reject_agent, retire_agent, approve_pending_change, and reject_pending_change.
 
 The create command prints the new key once, to stdout. Copy it directly into the connector's private configuration. The database stores only its SHA-256 hash, along with the label, scope, creation time, last-used time, and revocation time. A lost key cannot be recovered; revoke it and create another. Listing keys shows labels, scopes, and timestamps only.
 
@@ -98,6 +109,9 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall export --format md
     /workspace/rollcall/venv/bin/rollcall export --format json
     /workspace/rollcall/venv/bin/rollcall eval
+    /workspace/rollcall/venv/bin/rollcall pending
+    /workspace/rollcall/venv/bin/rollcall pending approve <change_id>
+    /workspace/rollcall/venv/bin/rollcall pending reject <change_id>
 
 Exports go to stdout. They contain the full inventory, so save them only to a private location, for example with umask 077.
 
@@ -107,8 +121,8 @@ Exports go to stdout. They contain the full inventory, so save them only to a pr
 
 | Tool | Description |
 | --- | --- |
-| register_agent(agent_id, name, purpose, owner, section, ...) | Creates a pending record. Optional fields: connectors, accounts, routines, data_classes, can_send_external, can_spend, review_by, example_requests, keywords, does_not_handle. The response adds quality_hints. Re-registering an existing ID updates only the supplied fields and keeps the current status. Omitted optional fields retain their stored values. |
-| update_agent(agent_id, fields...) | Partially updates the profile, including example_requests, keywords, and does_not_handle. The response adds quality_hints. Supplied lists replace the previous lists; pass an empty list to clear one. Bots cannot change status or timestamps controlled by the server. |
+| register_agent(agent_id, name, purpose, owner, section, ...) | Creates a pending record. Optional fields: connectors, accounts, routines, data_classes, can_send_external, can_spend, review_by, example_requests, keywords, does_not_handle. The response adds quality_hints. Re-registering a pending, rejected, or retired ID updates only the supplied fields and keeps the current status. Re-registering an active ID queues a pending change instead of applying it. Omitted optional fields retain their stored values. |
+| update_agent(agent_id, fields...) | Partially updates the profile, including example_requests, keywords, and does_not_handle. Pending records update immediately and the response adds quality_hints. Active records queue a pending change with old-to-new diffs. Supplied lists replace the previous lists; pass an empty list to clear one. Bots cannot change status or timestamps controlled by the server. |
 | heartbeat(agent_id) | Updates last_heartbeat and returns the current status. |
 | report_usage(agent_id, connector, tool, count=1, outcome?, error_kind?) | Adds to the usage count for a connector and tool. Send names only, never arguments or results. Optional outcome is ok or error; error_kind is a short label (at most 120 characters) and is only allowed with outcome error. Reports that include an outcome are kept individually for health checks. |
 | who_handles(request) | Returns verdict (match, weak_match, or no_match), matching (hybrid or lexical), up to three active bots, and a top-level next_step. Each match has agent_id, name, purpose, score, confidence (strong or weak), matched_terms, reason, next_step, and warnings. It never returns connectors, accounts, or other access. For no_match, next_step is "No registered bot handles this. Ask Carlos before creating a new bot." |
@@ -133,8 +147,11 @@ The client should send only the fields it intends to set. Null values are reject
 | export_inventory(format='json') | Exports all agents as md or json. The result contains summary, format, and content, and the content itself starts with the summary counts. |
 | routing_misses(days=30) | Lists not_mine routing feedback grouped by bot, with the requests and a hint to fix that bot's purpose, keywords, or examples. |
 | connector_health(days=7) | For usage reported with an outcome, shows ok and error counts, error kinds, a status (healthy, degraded, failing), and the bots affected by each connector. |
+| list_pending_changes(status='pending') | Lists queued profile changes. Status may be pending, approved, rejected, or superseded. |
+| approve_pending_change(change_id) | Applies a queued profile change to the bot. Manage scope only. |
+| reject_pending_change(change_id) | Rejects a queued profile change and leaves the bot record unchanged. Manage scope only. |
 
-The admin connector exposes only the admin tools permitted by its key. A read key cannot call approve_agent, reject_agent, or retire_agent, even if the client requests one of those tools directly.
+The admin connector exposes only the tools permitted by its key. A read key cannot call approve_agent, reject_agent, retire_agent, approve_pending_change, or reject_pending_change, even if the client requests one of those tools directly. A manage key also sees the seven agent tools.
 
 ## Data model
 
@@ -145,8 +162,9 @@ The admin connector exposes only the admin tools permitted by its key. A read ke
 - **usage_outcomes**: one row per usage report that included an outcome, with outcome ok or error and an optional error_kind.
 - **route_feedback**: routing feedback with agent_id, request, outcome, and time.
 - **embedding_cache**: cached embedding vectors keyed by model and content hash.
+- **pending_agent_changes**: queued profile diffs for active bots. Status is pending, approved, rejected, or superseded. Existing databases gain this table automatically.
 
-Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional.
+Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way.
 
 Allowed data classes: public, personal, family, financial, health, business_confidential, credentials_access. Timestamps and review dates use UTC.
 
@@ -247,11 +265,30 @@ Data points are capped at 30 and connector points at 30. Scores 0–29 are low, 
 
 Text fields must be single-line. Unknown fields and incorrect types are rejected. Duplicate list items are removed. Values that look like secrets and field names that refer to credentials are rejected, and rejected values are not written to the database or logs.
 
+## Choosing your admin bot
+
+Set `ADMIN_AGENT_IDS` to a comma-separated list of bot ids that may use admin tools. Use placeholders in configs; do not commit a real id.
+
+When the setting is on:
+
+- Every admin tool, read and manage, requires `caller_agent_id`.
+- The call runs only when that id is in `ADMIN_AGENT_IDS` and matches the credential binding.
+- A missing id, a wrong id, or an unbound credential is refused and audited as `denied_admin_agent`.
+- Agent credentials still cannot see or call admin tools.
+
+Local keys: `rollcall admin-key create --label inventory-manager --scope manage --agent-id <admin-bot-id>`. Keys created without `--agent-id` keep working only while `ADMIN_AGENT_IDS` is unset.
+
+Cloudflare: set the wrangler var `ADMIN_AGENT_IDS`. Bind static keys with `ADMIN_KEY_AGENT_ID` and `ADMIN_READ_KEY_AGENT_ID`. On the owner consent page, granting `admin:read` or `admin:manage` requires choosing which admin bot the token is bound to. At call time `caller_agent_id` must equal that token-bound id. An agent-scope token cannot become admin.
+
+When `ADMIN_AGENT_IDS` is unset, admin tools behave as before and rollcall logs a one-time warning.
+
+The declared id alone is spoofable. In hosts where connectors and secrets are shared across all of one person's bots (for example Grok Bot), any bot that can reach the admin credential could still present it with the right id. The binding stops accidental or misrouted admin use and audits it. For real isolation, keep the admin credential in a connector or secret only the admin bot or the owner can reach, or keep admin tools Cloudflare-only behind owner OAuth. OAuth identifies the person, not the bot.
+
 ## Security and limitations
 
 **The agent role cannot cryptographically verify which bot is calling.** It is a local stdio server, and the caller supplies agent_id. Any bot connected to the agent connector could therefore read or change another bot's record, report false usage, or register extra bots. Mitigations are the pending-approval gate, the audit log, and the mismatch flags from access_vs_use. Per-bot OAuth identity is on the roadmap.
 
-The approval gate only controls whether a new record appears in routing. Following the registration rules, an approved bot that changes its profile remains active, so later changes are audited but do not require another approval.
+The approval gate controls whether a new record appears in routing. After a bot is active, agent profile edits wait in the pending-change queue until the owner approves or rejects them. Heartbeats and usage reports still apply immediately.
 
 All bots on the shared computer run as the same Linux user. File permissions (0700 on the data directory, 0600 on the database and its SQLite sidecar files) keep other users out, but any process running as that user can read or modify the database, change the audit log directly, run the owner CLI, or create an admin key. Launching the admin server requires a valid key, but a process running as that same user may also be able to read the connector's environment. The separation between agent and admin connectors is therefore not an operating-system security boundary.
 

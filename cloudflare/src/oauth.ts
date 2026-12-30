@@ -5,6 +5,7 @@ import {
   type AuthRequest,
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
+import { parseAdminAgentIds } from "./admin-binding";
 import { isScope, resolveStaticKey, scopeFromList, SCOPES } from "./auth";
 import { handleMcp } from "./mcp-handler";
 import { finishGithubLogin, ownerProps, requireOwner } from "./owner";
@@ -26,11 +27,21 @@ function consentPage(opts: {
   loopback: boolean;
   owner: string;
   handle: string;
+  adminAgentIds: string[];
 }): string {
   const radios = SCOPES.map(
     (scope, index) =>
       `<label><input type="radio" name="scope" value="${scope}" ${index === 0 ? "checked" : ""}> ${scope}</label>`,
   ).join("<br>");
+  const adminChoices = opts.adminAgentIds
+    .map(
+      (id, index) =>
+        `<label><input type="radio" name="admin_agent_id" value="${escapeHtml(id)}" ${index === 0 ? "checked" : ""}> ${escapeHtml(id)}</label>`,
+    )
+    .join("<br>");
+  const adminBlock = opts.adminAgentIds.length
+    ? `<p>If you grant admin:read or admin:manage, bind the token to one admin bot:</p>${adminChoices}`
+    : "";
   return `<!doctype html>
 <meta charset="utf-8">
 <title>Authorize ${escapeHtml(opts.clientName)}</title>
@@ -42,6 +53,7 @@ ${opts.loopback ? "<p><strong>This sends access to an app on this computer.</str
   <input type="hidden" name="handle" value="${escapeHtml(opts.handle)}">
   <p>Grant one role:</p>
   ${radios}
+  ${adminBlock}
   <p><button name="decision" value="approve">Allow</button> <button name="decision" value="deny">Deny</button></p>
 </form>`;
 }
@@ -70,6 +82,7 @@ async function authorizeGet(request: Request, env: Env): Promise<Response> {
       loopback: details.redirectIsLoopback,
       owner,
       handle: consent.handle,
+      adminAgentIds: parseAdminAgentIds(env.ADMIN_AGENT_IDS),
     }),
     { headers: consent.headers },
   );
@@ -87,13 +100,22 @@ async function authorizePost(request: Request, env: Env): Promise<Response> {
   }
   const chosen = String(form.get("scope") ?? "");
   if (!isScope(chosen)) return new Response("Choose agent, admin:read, or admin:manage.", { status: 400 });
+  const allowedAdminIds = parseAdminAgentIds(env.ADMIN_AGENT_IDS);
+  let adminAgentId: string | null = null;
+  if (chosen !== "agent" && allowedAdminIds.length) {
+    const picked = String(form.get("admin_agent_id") ?? "").trim();
+    if (!allowedAdminIds.includes(picked)) {
+      return new Response("Choose which admin bot this token is bound to.", { status: 400 });
+    }
+    adminAgentId = picked;
+  }
   const approved = await oauth.approveConsent(request, handle, { scope: [chosen, "offline_access"] });
   const { redirectTo } = await oauth.completeAuthorization({
     request: approved.request,
     userId: owner,
-    metadata: { scope: chosen },
+    metadata: { scope: chosen, adminAgentId },
     scope: [chosen, "offline_access"],
-    props: ownerProps(owner, chosen),
+    props: ownerProps(owner, chosen, adminAgentId),
   });
   approved.headers.set("Location", redirectTo);
   return new Response(null, { status: 302, headers: approved.headers });
@@ -127,6 +149,7 @@ const apiHandler = {
       scope,
       subject: auth?.subject ?? "oauth",
       via: auth?.via ?? "oauth",
+      adminAgentId: auth?.adminAgentId ?? null,
     });
   },
 };

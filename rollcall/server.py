@@ -9,6 +9,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from . import admin_binding
 from . import admin_keys
 from . import validation as v
 from .storage import Store
@@ -54,8 +55,14 @@ class RegistryServer(FastMCP):
                 target = candidate
             except RollcallError:
                 pass
+        caller = None
+        if isinstance(arguments, dict) and "caller_agent_id" in arguments:
+            caller = arguments.get("caller_agent_id")
+            if caller is not None and not isinstance(caller, str):
+                caller = str(caller)
         self._admin_db.authorize_admin_call(
-            self._admin_digest, name, startup_scope=self._admin_scope, target=target
+            self._admin_digest, name, startup_scope=self._admin_scope, target=target,
+            caller_agent_id=caller,
         )
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -74,9 +81,11 @@ class RegistryServer(FastMCP):
             for key, value in arguments.items():
                 if value is None:
                     raise RollcallError(f"{key}: null is not allowed; omit the field instead.")
+            call_args = dict(arguments)
+            call_args.pop("caller_agent_id", None)
             # Invoke the application function directly so no implicit coercion or
             # framework validation error can expose submitted values.
-            return tool.fn(**arguments)
+            return tool.fn(**call_args)
         except RollcallError as exc:
             error = str(exc)
         except sqlite3.Error:
@@ -110,9 +119,18 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         server._admin_db = db
         server._admin_digest = digest
         server._admin_scope = identity["scope"]
+        admin_binding.warn_if_unbound()
+
+    allowed = (
+        admin_keys.AGENT_TOOLS
+        if role == "agent"
+        else admin_keys.allowed_tools(identity["scope"])
+    )
+    actor = "agent" if role == "agent" else "admin"
+    lock_active = role == "agent"
 
     def tool(fn):
-        if identity is not None and fn.__name__ not in admin_keys.allowed_tools(identity["scope"]):
+        if fn.__name__ not in allowed:
             return fn
         server.add_tool(fn)
         registered = server._tool_manager.get_tool(fn.__name__)
@@ -126,162 +144,179 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
                 if "default" in schema and schema["default"] is None:
                     del schema["default"]
             _limit_schema(schema, v.TEXT_LIMITS.get(key, 0), key)
+        if role == "admin" and fn.__name__ in admin_keys.ADMIN_TOOLS:
+            registered.parameters.setdefault("properties", {})["caller_agent_id"] = {
+                "type": "string", "minLength": 1, "maxLength": 128,
+            }
         return fn
 
-    if role == "agent":
-        @tool
-        def register_agent(
-            agent_id: str,
-            name: str,
-            purpose: str,
-            owner: str,
-            section: str,
-            connectors: list[str] | None = None,
-            accounts: list[str] | None = None,
-            routines: list[Routine] | None = None,
-            data_classes: list[DataClass] | None = None,
-            can_send_external: bool | None = None,
-            can_spend: bool | None = None,
-            review_by: str | None = None,
-            example_requests: list[str] | None = None,
-            keywords: list[str] | None = None,
-            does_not_handle: list[str] | None = None,
-        ) -> dict[str, Any]:
-            """Register a bot as pending owner approval. Re-registering updates supplied fields and keeps status. Use account labels only, never credentials."""
-            fields = dict(
-                name=name, purpose=purpose, owner=owner, section=section,
-                connectors=connectors, accounts=accounts, routines=routines,
-                data_classes=data_classes, can_send_external=can_send_external,
-                can_spend=can_spend, review_by=review_by,
-                example_requests=example_requests, keywords=keywords, does_not_handle=does_not_handle,
-            )
-            return db.register(agent_id, _supplied(fields))
+    @tool
+    def register_agent(
+        agent_id: str,
+        name: str,
+        purpose: str,
+        owner: str,
+        section: str,
+        connectors: list[str] | None = None,
+        accounts: list[str] | None = None,
+        routines: list[Routine] | None = None,
+        data_classes: list[DataClass] | None = None,
+        can_send_external: bool | None = None,
+        can_spend: bool | None = None,
+        review_by: str | None = None,
+        example_requests: list[str] | None = None,
+        keywords: list[str] | None = None,
+        does_not_handle: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Register a bot as pending owner approval. Re-registering updates supplied fields and keeps status. Use account labels only, never credentials."""
+        fields = dict(
+            name=name, purpose=purpose, owner=owner, section=section,
+            connectors=connectors, accounts=accounts, routines=routines,
+            data_classes=data_classes, can_send_external=can_send_external,
+            can_spend=can_spend, review_by=review_by,
+            example_requests=example_requests, keywords=keywords, does_not_handle=does_not_handle,
+        )
+        return db.register(agent_id, _supplied(fields), actor=actor, lock_active=lock_active)
 
-        @tool
-        def update_agent(
-            agent_id: str,
-            name: str | None = None,
-            purpose: str | None = None,
-            owner: str | None = None,
-            section: str | None = None,
-            connectors: list[str] | None = None,
-            accounts: list[str] | None = None,
-            routines: list[Routine] | None = None,
-            data_classes: list[DataClass] | None = None,
-            can_send_external: bool | None = None,
-            can_spend: bool | None = None,
-            review_by: str | None = None,
-            example_requests: list[str] | None = None,
-            keywords: list[str] | None = None,
-            does_not_handle: list[str] | None = None,
-        ) -> dict[str, Any]:
-            """Partially update a registered bot. Supplied lists replace existing lists. Status can only be changed by the owner."""
-            fields = dict(
-                name=name, purpose=purpose, owner=owner, section=section,
-                connectors=connectors, accounts=accounts, routines=routines,
-                data_classes=data_classes, can_send_external=can_send_external,
-                can_spend=can_spend, review_by=review_by,
-                example_requests=example_requests, keywords=keywords, does_not_handle=does_not_handle,
-            )
-            return db.update(agent_id, _supplied(fields))
+    @tool
+    def update_agent(
+        agent_id: str,
+        name: str | None = None,
+        purpose: str | None = None,
+        owner: str | None = None,
+        section: str | None = None,
+        connectors: list[str] | None = None,
+        accounts: list[str] | None = None,
+        routines: list[Routine] | None = None,
+        data_classes: list[DataClass] | None = None,
+        can_send_external: bool | None = None,
+        can_spend: bool | None = None,
+        review_by: str | None = None,
+        example_requests: list[str] | None = None,
+        keywords: list[str] | None = None,
+        does_not_handle: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Partially update a registered bot. Supplied lists replace existing lists. Status can only be changed by the owner."""
+        fields = dict(
+            name=name, purpose=purpose, owner=owner, section=section,
+            connectors=connectors, accounts=accounts, routines=routines,
+            data_classes=data_classes, can_send_external=can_send_external,
+            can_spend=can_spend, review_by=review_by,
+            example_requests=example_requests, keywords=keywords, does_not_handle=does_not_handle,
+        )
+        return db.update(agent_id, _supplied(fields), actor=actor, lock_active=lock_active)
 
-        @tool
-        def heartbeat(agent_id: str) -> dict[str, Any]:
-            """Record that a registered bot is still active."""
-            return db.heartbeat(agent_id)
+    @tool
+    def heartbeat(agent_id: str) -> dict[str, Any]:
+        """Record that a registered bot is still active."""
+        return db.heartbeat(agent_id, actor=actor)
 
-        @tool
-        def report_usage(
-            agent_id: str,
-            connector: str,
-            tool: str,
-            count: int = 1,
-            outcome: Literal["ok", "error"] | None = None,
-            error_kind: str | None = None,
-        ) -> dict[str, Any]:
-            """Add connector and tool usage counts. Optionally report outcome (ok or error) and a short error_kind label. Do not include tool arguments, results, or raw error text."""
-            return db.report_usage(agent_id, connector, tool, count, outcome, error_kind)
+    @tool
+    def report_usage(
+        agent_id: str,
+        connector: str,
+        tool: str,
+        count: int = 1,
+        outcome: Literal["ok", "error"] | None = None,
+        error_kind: str | None = None,
+    ) -> dict[str, Any]:
+        """Add connector and tool usage counts. Optionally report outcome (ok or error) and a short error_kind label. Do not include tool arguments, results, or raw error text."""
+        return db.report_usage(agent_id, connector, tool, count, outcome, error_kind, actor=actor)
 
-        @tool
-        def who_handles(request: str) -> dict[str, Any]:
-            """Find up to three active bots matching a request, with verdict, confidence, matched terms, reasons, warnings, and next step. Check this before creating a new bot."""
-            return db.who_handles(request)
+    @tool
+    def who_handles(request: str) -> dict[str, Any]:
+        """Find up to three active bots matching a request, with verdict, confidence, matched terms, reasons, warnings, and next step. Check this before creating a new bot."""
+        return db.who_handles(request)
 
-        @tool
-        def route_feedback(
-            agent_id: str, request: str, outcome: Literal["mine", "not_mine", "partial"]
-        ) -> dict[str, Any]:
-            """Report whether a routed request belonged to this bot: mine, not_mine, or partial. Used to improve later routing."""
-            return db.route_feedback(agent_id, request, outcome)
+    @tool
+    def route_feedback(
+        agent_id: str, request: str, outcome: Literal["mine", "not_mine", "partial"]
+    ) -> dict[str, Any]:
+        """Report whether a routed request belonged to this bot: mine, not_mine, or partial. Used to improve later routing."""
+        return db.route_feedback(agent_id, request, outcome, actor=actor)
 
-        @tool
-        def get_my_record(agent_id: str) -> dict[str, Any]:
-            """Read the inventory record for the given bot ID, with quality hints for improving routing."""
-            return db.my_record(agent_id)
+    @tool
+    def get_my_record(agent_id: str) -> dict[str, Any]:
+        """Read the inventory record for the given bot ID, with quality hints for improving routing."""
+        return db.my_record(agent_id)
 
-    else:
-        @tool
-        def list_agents(status: Status | None = None, section: str | None = None) -> dict[str, Any]:
-            """List the full inventory, optionally filtered by status and section. Starts with summary counts for the whole inventory."""
-            return {
-                "summary": db.summary(),
-                "agents": db.list_agents(status=status, section=section),
-            }
+    @tool
+    def list_agents(status: Status | None = None, section: str | None = None) -> dict[str, Any]:
+        """List the full inventory, optionally filtered by status and section. Starts with summary counts for the whole inventory."""
+        return {
+            "summary": db.summary(),
+            "agents": db.list_agents(status=status, section=section),
+        }
 
-        @tool
-        def get_agent(agent_id: str) -> dict[str, Any]:
-            """Read a bot record, its reported usage, and its 100 most recent audit entries."""
-            return db.detail(agent_id)
+    @tool
+    def get_agent(agent_id: str) -> dict[str, Any]:
+        """Read a bot record, its reported usage, and its 100 most recent audit entries."""
+        return db.detail(agent_id)
 
-        @tool
-        def approve_agent(agent_id: str) -> dict[str, Any]:
-            """Approve a bot and set its status to active."""
-            return db.set_status(agent_id, "active", admin_digest=digest)
+    @tool
+    def approve_agent(agent_id: str) -> dict[str, Any]:
+        """Approve a bot and set its status to active."""
+        return db.set_status(agent_id, "active", admin_digest=digest)
 
-        @tool
-        def reject_agent(agent_id: str) -> dict[str, Any]:
-            """Reject a bot so it is excluded from routing."""
-            return db.set_status(agent_id, "rejected", admin_digest=digest)
+    @tool
+    def reject_agent(agent_id: str) -> dict[str, Any]:
+        """Reject a bot so it is excluded from routing."""
+        return db.set_status(agent_id, "rejected", admin_digest=digest)
 
-        @tool
-        def retire_agent(agent_id: str) -> dict[str, Any]:
-            """Retire a bot while retaining its record and audit history."""
-            return db.set_status(agent_id, "retired", admin_digest=digest)
+    @tool
+    def retire_agent(agent_id: str) -> dict[str, Any]:
+        """Retire a bot while retaining its record and audit history."""
+        return db.set_status(agent_id, "retired", admin_digest=digest)
 
-        @tool
-        def find_overlaps(threshold: float = 0.5) -> dict[str, Any]:
-            """Find active or pending bots with overlapping purposes and access. Score = 0.7 * purpose cosine + 0.3 * access Jaccard."""
-            return db.find_overlaps(threshold)
+    @tool
+    def find_overlaps(threshold: float = 0.5) -> dict[str, Any]:
+        """Find active or pending bots with overlapping purposes and access. Score = 0.7 * purpose cosine + 0.3 * access Jaccard."""
+        return db.find_overlaps(threshold)
 
-        @tool
-        def access_vs_use(days: int = 30) -> dict[str, Any]:
-            """Flag declared connectors without recent reported usage and recent usage of undeclared connectors."""
-            return db.access_vs_use(days)
+    @tool
+    def access_vs_use(days: int = 30) -> dict[str, Any]:
+        """Flag declared connectors without recent reported usage and recent usage of undeclared connectors."""
+        return db.access_vs_use(days)
 
-        @tool
-        def stale_agents(days: int = 14) -> dict[str, Any]:
-            """Find non-retired bots with an old heartbeat or a past review date."""
-            return db.stale_agents(days)
+    @tool
+    def stale_agents(days: int = 14) -> dict[str, Any]:
+        """Find non-retired bots with an old heartbeat or a past review date."""
+        return db.stale_agents(days)
 
-        @tool
-        def blast_radius() -> dict[str, Any]:
-            """Score active and pending bots from 0 to 100 using documented data, sending, spending, and connector weights."""
-            return db.blast_radius()
+    @tool
+    def blast_radius() -> dict[str, Any]:
+        """Score active and pending bots from 0 to 100 using documented data, sending, spending, and connector weights."""
+        return db.blast_radius()
 
-        @tool
-        def export_inventory(format: Literal["md", "json"] = "json") -> dict[str, Any]:
-            """Export the full inventory as Markdown or JSON, with summary counts first."""
-            return {"summary": db.summary(), "format": format, "content": db.export(format)}
+    @tool
+    def export_inventory(format: Literal["md", "json"] = "json") -> dict[str, Any]:
+        """Export the full inventory as Markdown or JSON, with summary counts first."""
+        return {"summary": db.summary(), "format": format, "content": db.export(format)}
 
-        @tool
-        def routing_misses(days: int = 30) -> dict[str, Any]:
-            """List not_mine routing feedback grouped by bot, with a hint to fix each bot's purpose or examples."""
-            return db.routing_misses(days)
+    @tool
+    def routing_misses(days: int = 30) -> dict[str, Any]:
+        """List not_mine routing feedback grouped by bot, with a hint to fix each bot's purpose or examples."""
+        return db.routing_misses(days)
 
-        @tool
-        def connector_health(days: int = 7) -> dict[str, Any]:
-            """Show ok and error counts per connector from usage reported with an outcome, and which bots are affected."""
-            return db.connector_health(days)
+    @tool
+    def connector_health(days: int = 7) -> dict[str, Any]:
+        """Show ok and error counts per connector from usage reported with an outcome, and which bots are affected."""
+        return db.connector_health(days)
+
+    @tool
+    def list_pending_changes(status: str | None = None) -> dict[str, Any]:
+        """List queued profile changes for approved bots. Defaults to changes still waiting for owner review."""
+        return {"changes": db.list_pending_changes("pending" if status is None else status)}
+
+    @tool
+    def approve_pending_change(change_id: int) -> dict[str, Any]:
+        """Apply a queued profile change to an approved bot."""
+        return db.resolve_pending_change(change_id, "approved", admin_digest=digest)
+
+    @tool
+    def reject_pending_change(change_id: int) -> dict[str, Any]:
+        """Reject a queued profile change and leave the approved bot record unchanged."""
+        return db.resolve_pending_change(change_id, "rejected", admin_digest=digest)
 
     return server
 
@@ -302,6 +337,8 @@ def _limit_schema(schema: dict[str, Any], limit: int, key: str) -> None:
             schema.update(minimum=1, maximum=v.MAX_COUNT)
         elif key == "days":
             schema.update(minimum=1, maximum=v.MAX_DAYS)
+        elif key == "change_id":
+            schema.update(minimum=1, maximum=1_000_000_000)
     elif schema.get("type") == "number" and key == "threshold":
         schema.update(minimum=0, maximum=1)
 

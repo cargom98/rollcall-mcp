@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+### Added
+- Local Python approval lock matching the Worker: agent `register_agent` / `update_agent` on an active bot queues a pending change with old-to-new audit diffs. Agent calls cannot change status.
+- Local admin tools `list_pending_changes`, `approve_pending_change`, and `reject_pending_change`, with the same names, arguments, and result shapes as the Worker.
+- Owner CLI `rollcall pending` and `rollcall pending approve|reject <id>`.
+- Shared contract fixture in `tests/contract/rollcall.yaml`, run by pytest and vitest.
+- GitHub Actions CI for Python 3.11/3.12 and Node 20/22.
+- Optional `ADMIN_AGENT_IDS` binding: admin tools require `caller_agent_id`, local keys can be created with `--agent-id`, Cloudflare OAuth admin tokens are bound on the consent page, and refused calls are audited as `denied_admin_agent`.
+
+### Changed
+- Local admin `read` scope now includes `list_pending_changes` (10 tools). Local admin `manage` now includes the seven agent tools plus all admin tools (22), matching the Worker.
+- SQLite schema upgrade creates `pending_agent_changes` on open. Existing rows are kept.
+
+### Known limits
+- Local stdio has no rate limiting. The Worker still rate-limits by IP and credential.
+
 ## 0.4.1 (2026-12-30)
 
 ### Added

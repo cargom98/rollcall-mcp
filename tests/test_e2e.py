@@ -17,6 +17,7 @@ ADMIN_TOOLS = {
     "list_agents", "get_agent", "approve_agent", "reject_agent", "retire_agent",
     "find_overlaps", "access_vs_use", "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health",
+    "list_pending_changes", "approve_pending_change", "reject_pending_change",
 }
 
 
@@ -60,7 +61,7 @@ def test_stdio_end_to_end(db_path, tmp_path):
                 admin_tools = (await admin.list_tools()).tools
                 assert {t.name for t in agent_tools} == AGENT_TOOLS
                 assert not ({t.name for t in agent_tools} & ADMIN_TOOLS)
-                assert {t.name for t in admin_tools} == ADMIN_TOOLS
+                assert {t.name for t in admin_tools} == AGENT_TOOLS | ADMIN_TOOLS
                 assert all(t.inputSchema.get("additionalProperties") is False for t in agent_tools + admin_tools)
 
                 samples = [
@@ -105,13 +106,18 @@ def test_stdio_end_to_end(db_path, tmp_path):
                     assert approved["status"] == "active"
 
                 repeated = payload(await agent.call_tool("register_agent", samples[0]))
-                assert repeated["created"] is False
+                assert repeated["queued"] is False
                 assert repeated["agent"]["status"] == "active"
 
                 updated = payload(await agent.call_tool(
                     "update_agent", {"agent_id": "pool", "purpose": "Monitor swimming pool temperature and chemistry."}
                 ))
-                assert updated["purpose"] == "Monitor swimming pool temperature and chemistry."
+                assert updated["queued"] is True
+                assert payload(await agent.call_tool("get_my_record", {"agent_id": "pool"}))["purpose"] == samples[2]["purpose"]
+                approved_change = payload(await admin.call_tool(
+                    "approve_pending_change", {"change_id": updated["change_id"]}
+                ))
+                assert approved_change["agent"]["purpose"] == "Monitor swimming pool temperature and chemistry."
                 heartbeat = payload(await agent.call_tool("heartbeat", {"agent_id": "pool"}))
                 assert heartbeat["last_heartbeat"]
 

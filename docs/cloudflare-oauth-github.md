@@ -18,6 +18,19 @@ The consent page grants exactly one rollcall scope, plus `offline_access` so the
 
 Give ordinary bots an `agent` token. Use `admin:read` for inventory review. Use `admin:manage` only for a connector the owner controls.
 
+## Choosing your admin bot
+
+Set the wrangler var `ADMIN_AGENT_IDS` to the bot ids allowed to use admin tools. `./deploy.sh` copies `ADMIN_AGENT_IDS`, `ADMIN_KEY_AGENT_ID`, and `ADMIN_READ_KEY_AGENT_ID` from the environment into gitignored `wrangler.local.jsonc`. Use placeholders in the repository.
+
+When `ADMIN_AGENT_IDS` is set:
+
+- Admin tools require `caller_agent_id`.
+- Static `ADMIN_KEY` is bound with `ADMIN_KEY_AGENT_ID`. Static `ADMIN_READ_KEY` is bound with `ADMIN_READ_KEY_AGENT_ID`. An unbound static admin key is refused.
+- The owner consent page asks which admin bot an `admin:read` or `admin:manage` token is bound to. The token stores that id. A later call must send the same `caller_agent_id`.
+- An agent-scope token still cannot list or call admin tools.
+
+The declared id alone is spoofable. If the host shares connectors and secrets across one person's bots, any bot that can reach the admin credential could still present it with the right id. The binding stops accidental or misrouted admin use and audits `denied_admin_agent`. For real isolation, keep the admin credential where only the admin bot or the owner can reach it, or keep admin tools behind owner OAuth. OAuth identifies the person, not the bot.
+
 ## Static keys
 
 While `ALLOW_STATIC_KEYS` is `true` (the default during migration):

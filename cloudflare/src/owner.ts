@@ -217,6 +217,10 @@ export async function requireOwner(request: Request, env: OwnerEnv): Promise<str
   return startGithubLogin(request, env);
 }
 
-export function ownerProps(subject: string, scope: AuthProps["scope"]): AuthProps {
-  return { scope, subject, via: "oauth" };
+export function ownerProps(
+  subject: string,
+  scope: AuthProps["scope"],
+  adminAgentId: string | null = null,
+): AuthProps {
+  return { scope, subject, via: "oauth", adminAgentId };
 }

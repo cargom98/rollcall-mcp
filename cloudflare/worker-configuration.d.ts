@@ -16,6 +16,9 @@ interface __BaseEnv_Env {
 	OWNER_EMAILS: "";
 	ACCESS_TEAM_DOMAIN: "";
 	ACCESS_AUD: "";
+	ADMIN_AGENT_IDS: "";
+	ADMIN_KEY_AGENT_ID: "";
+	ADMIN_READ_KEY_AGENT_ID: "";
 	CONNECTOR_KEY: string;
 	ADMIN_KEY: string;
 }

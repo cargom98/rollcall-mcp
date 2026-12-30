@@ -83,7 +83,7 @@ The script is verified against Wrangler 4.177.0, the version pinned in `cloudfla
 3. Looks up the D1 database named `rollcall` with `npx wrangler d1 list --json`
 4. If it is missing, creates it with `npx wrangler d1 create rollcall --update-config=false`, then runs `d1 list --json` again to read the uuid. Wrangler 4.177.0 does not accept `d1 create --json`.
 5. Creates or reuses the KV namespace `rollcall-oauth` for OAuth clients, grants, and tokens. If `kv namespace list` fails, deploy exits with the KV permission message above.
-6. Writes gitignored `wrangler.local.jsonc` with the D1 id, the KV id, and any owner settings from the environment (`OWNER_GITHUB_LOGINS`, `OWNER_AUTH_MODE`, `ALLOW_STATIC_KEYS`, `STATIC_ADMIN_SCOPE`). The tracked `wrangler.jsonc` keeps placeholder ids and is not modified.
+6. Writes gitignored `wrangler.local.jsonc` with the D1 id, the KV id, and any owner settings from the environment (`OWNER_GITHUB_LOGINS`, `OWNER_AUTH_MODE`, `ALLOW_STATIC_KEYS`, `STATIC_ADMIN_SCOPE`, `ADMIN_AGENT_IDS`, `ADMIN_KEY_AGENT_ID`, `ADMIN_READ_KEY_AGENT_ID`). The tracked `wrangler.jsonc` keeps placeholder ids and is not modified.
 7. Applies `migrations/` to remote D1 with `npx wrangler d1 migrations apply rollcall --remote --force --config wrangler.local.jsonc`
 8. Creates `CONNECTOR_KEY`, `ADMIN_KEY`, and `SESSION_SECRET` only when those Worker secrets are missing, unless you pass `--rotate`
 9. Stores `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` from the environment, or prompts without echoing them. If they are absent, deploy still finishes and `/authorize` returns 503 until the secrets are set.

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
@@ -6,12 +7,14 @@ export default defineConfig({
   plugins: [
     cloudflareTest(async () => {
       const migrations = await readD1Migrations(path.join(import.meta.dirname, "migrations"));
+      const contract = readFileSync(path.join(import.meta.dirname, "../tests/contract/rollcall.yaml"), "utf8");
       return {
         remoteBindings: false,
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
+            TEST_CONTRACT: contract,
             CONNECTOR_KEY: "test-connector-key-value-not-a-real-secret",
             ADMIN_KEY: "test-admin-key-value-not-a-real-secret-xx",
             ADMIN_READ_KEY: "test-admin-read-key-value-not-a-real-secret",
@@ -26,6 +29,9 @@ export default defineConfig({
             GITHUB_AUTHORIZE_URL: "https://github.test/login/oauth/authorize",
             GITHUB_TOKEN_URL: "https://github.test/login/oauth/access_token",
             GITHUB_API_URL: "https://github.test",
+            ADMIN_AGENT_IDS: "",
+            ADMIN_KEY_AGENT_ID: "",
+            ADMIN_READ_KEY_AGENT_ID: "",
           },
         },
       };

@@ -1,0 +1,260 @@
+# Shared MCP contract for the local Python server and the Cloudflare Worker.
+# Scope names in this file are canonical. Each runner maps them to its own keys.
+version: 1
+tools_list:
+  agent:
+    count: 7
+    tools:
+      - register_agent
+      - update_agent
+      - heartbeat
+      - report_usage
+      - who_handles
+      - get_my_record
+      - route_feedback
+  admin_read:
+    count: 10
+    tools:
+      - list_agents
+      - get_agent
+      - find_overlaps
+      - access_vs_use
+      - stale_agents
+      - blast_radius
+      - export_inventory
+      - routing_misses
+      - connector_health
+      - list_pending_changes
+  admin_manage:
+    count: 22
+    tools:
+      - register_agent
+      - update_agent
+      - heartbeat
+      - report_usage
+      - who_handles
+      - get_my_record
+      - route_feedback
+      - list_agents
+      - get_agent
+      - find_overlaps
+      - access_vs_use
+      - stale_agents
+      - blast_radius
+      - export_inventory
+      - routing_misses
+      - connector_health
+      - list_pending_changes
+      - approve_agent
+      - reject_agent
+      - retire_agent
+      - approve_pending_change
+      - reject_pending_change
+tools:
+  register_agent:
+    scopes: [agent, admin_manage]
+    required: [agent_id, name, purpose, owner, section]
+  update_agent:
+    scopes: [agent, admin_manage]
+    required: [agent_id]
+  heartbeat:
+    scopes: [agent, admin_manage]
+    required: [agent_id]
+  report_usage:
+    scopes: [agent, admin_manage]
+    required: [agent_id, connector, tool]
+  who_handles:
+    scopes: [agent, admin_manage]
+    required: [request]
+  get_my_record:
+    scopes: [agent, admin_manage]
+    required: [agent_id]
+  route_feedback:
+    scopes: [agent, admin_manage]
+    required: [agent_id, request, outcome]
+  list_agents:
+    scopes: [admin_read, admin_manage]
+    required: []
+  get_agent:
+    scopes: [admin_read, admin_manage]
+    required: [agent_id]
+  find_overlaps:
+    scopes: [admin_read, admin_manage]
+    required: []
+  access_vs_use:
+    scopes: [admin_read, admin_manage]
+    required: []
+  stale_agents:
+    scopes: [admin_read, admin_manage]
+    required: []
+  blast_radius:
+    scopes: [admin_read, admin_manage]
+    required: []
+  export_inventory:
+    scopes: [admin_read, admin_manage]
+    required: []
+  routing_misses:
+    scopes: [admin_read, admin_manage]
+    required: []
+  connector_health:
+    scopes: [admin_read, admin_manage]
+    required: []
+  list_pending_changes:
+    scopes: [admin_read, admin_manage]
+    required: []
+  approve_agent:
+    scopes: [admin_manage]
+    required: [agent_id]
+  reject_agent:
+    scopes: [admin_manage]
+    required: [agent_id]
+  retire_agent:
+    scopes: [admin_manage]
+    required: [agent_id]
+  approve_pending_change:
+    scopes: [admin_manage]
+    required: [change_id]
+  reject_pending_change:
+    scopes: [admin_manage]
+    required: [change_id]
+scenarios:
+  - name: approval lock happy path
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+          connectors: [marriott]
+          accounts: [Personal Marriott]
+        expect:
+          created: true
+          agent.status: pending
+      - scope: admin_manage
+        tool: approve_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          status: active
+      - scope: agent
+        tool: update_agent
+        args:
+          agent_id: hotel-one
+          purpose: Book hotel rooms for family trips.
+        expect:
+          queued: true
+          agent_id: hotel-one
+          status: active
+          changes.purpose.old: Find and compare hotel rooms for trips.
+          changes.purpose.new: Book hotel rooms for family trips.
+        save:
+          change_id: change_id
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+        expect:
+          purpose: Find and compare hotel rooms for trips.
+          status: active
+      - scope: admin_read
+        tool: list_pending_changes
+        args: {}
+        expect:
+          changes.0.id: $change_id
+          changes.0.agent_id: hotel-one
+          changes.0.status: pending
+      - scope: admin_manage
+        tool: approve_pending_change
+        args:
+          change_id: $change_id
+        expect:
+          status: approved
+          change_id: $change_id
+          agent.purpose: Book hotel rooms for family trips.
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+        expect:
+          purpose: Book hotel rooms for family trips.
+          status: active
+  - name: agent cannot set status
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+      - scope: admin_manage
+        tool: approve_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          status: active
+      - scope: agent
+        tool: update_agent
+        args:
+          agent_id: hotel-one
+          status: rejected
+        expect:
+          error: true
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+        expect:
+          status: active
+  - name: read scope cannot approve
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+      - scope: admin_manage
+        tool: approve_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          status: active
+      - scope: agent
+        tool: update_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Desk
+        expect:
+          queued: true
+        save:
+          change_id: change_id
+      - scope: admin_read
+        tool: approve_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          error: true
+      - scope: admin_read
+        tool: approve_pending_change
+        args:
+          change_id: $change_id
+        expect:
+          error: true
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+        expect:
+          name: Hotel Finder
+          status: active
