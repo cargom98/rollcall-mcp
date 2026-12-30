@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1 (2026-12-30)
+
+### Added
+- Cloudflare documentation split across `docs/cloudflare-deploy.md`, `docs/cloudflare-architecture.md`, `docs/cloudflare-oauth-github.md`, and `docs/cloudflare-costs.md`, linked from the README. Architecture includes a mermaid diagram of the Worker, D1, KV, and Workers AI.
+- Cost analysis for the current ~110-bot fleet and 10x / 100x growth, with official Cloudflare pricing URLs checked on 2026-12-30.
+- Worker test that `/mcp?c=agent` behaves like `/mcp` and that OAuth protected-resource metadata still advertises `{origin}/mcp`.
+
+### Changed
+- `./smoke.sh` reads its User-Agent version from `cloudflare/package.json` and appends `/mcp` when the URL has no path.
+- `./deploy.sh` fails early with a KV permission message when `wrangler kv namespace list` fails, including Authentication error code 10000, instead of a Python JSON traceback.
+
+### Fixed
+- Documented that MCP hosts which key OAuth credentials by server URL need distinct connector URLs such as `/mcp?c=agent` and `/mcp?c=admin`.
+
 ## 0.4.0 (2026-12-29)
 
 ### Added

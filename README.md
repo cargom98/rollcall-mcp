@@ -2,12 +2,12 @@
 
 rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, registers its purpose and the access it says it has, and keeps that record current. The owner approves new bots and reviews the fleet. Every connection starts a separate process; all processes share one SQLite database.
 
-Version 0.4.0. Runs on Linux with Python 3.11 or later.
+Version 0.4.1. Runs on Linux with Python 3.11 or later.
 
 ## Choose how to run rollcall
 
 - **Local stdio (Python).** Bots on this machine start `rollcall serve` and share one SQLite database. Follow [docs/local-setup.md](docs/local-setup.md).
-- **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local Worker development is covered at the end of the local setup guide.
+- **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Architecture is in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). OAuth, GitHub app setup, and connector URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Monthly cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local Worker development is covered at the end of the local setup guide.
 
 The rest of this README is the shared reference: tools, data model, routing, and limits.
 
@@ -261,7 +261,7 @@ Overlap detection compares every pair of active and pending agents, which is sui
 
 ## Cloudflare Worker
 
-The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
+The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). The Worker, D1, KV, and routing internals are in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). GitHub OAuth and client URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
 
 The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. Clients authorize with OAuth 2.1. Carlos signs in with GitHub, then grants `agent`, `admin:read`, or `admin:manage`. Static `CONNECTOR_KEY` and `ADMIN_KEY` still work while `ALLOW_STATIC_KEYS` is true.
 

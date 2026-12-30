@@ -8,12 +8,14 @@ MCP_URL="${1:-${ROLLCALL_MCP_URL:-}}"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   echo "Usage: ./smoke.sh [MCP_URL]"
-  echo "MCP_URL defaults to ROLLCALL_MCP_URL. Keys are read from the deploy keys file."
+  echo "MCP_URL defaults to ROLLCALL_MCP_URL. A bare Worker host gets /mcp appended."
+  echo "Keys are read from the deploy keys file."
   exit 0
 fi
 
 if [[ -z "$MCP_URL" ]]; then
   echo "Pass the Worker MCP URL, for example https://rollcall.<account>.workers.dev/mcp" >&2
+  echo "A bare host such as https://rollcall.<account>.workers.dev is accepted; /mcp is appended." >&2
   exit 2
 fi
 if [[ ! -f "$KEYS_FILE" ]]; then
@@ -28,11 +30,19 @@ if [[ -z "${CONNECTOR_KEY:-}" || -z "${ADMIN_KEY:-}" ]]; then
   exit 1
 fi
 
-python3 - "$MCP_URL" "$CONNECTOR_KEY" "$ADMIN_KEY" <<'PY'
-import json, sys, urllib.error, urllib.request
+VERSION="$(python3 -c 'import json, pathlib, sys; print(json.loads(pathlib.Path(sys.argv[1]).read_text())["version"])' "$ROOT/package.json")"
 
-url, connector, admin = sys.argv[1], sys.argv[2], sys.argv[3]
-UA = "rollcall-smoke/0.3.0"
+python3 - "$MCP_URL" "$CONNECTOR_KEY" "$ADMIN_KEY" "$VERSION" <<'PY'
+import json, sys, urllib.error, urllib.request
+from urllib.parse import urlparse, urlunparse
+
+url, connector, admin, version = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+parsed = urlparse(url)
+if parsed.path in ("", "/"):
+    url = urlunparse(parsed._replace(path="/mcp"))
+    parsed = urlparse(url)
+    print(f"appended /mcp -> {url}")
+UA = f"rollcall-smoke/{version}"
 AGENT = {
     "register_agent", "update_agent", "heartbeat", "report_usage",
     "who_handles", "get_my_record", "route_feedback",
@@ -95,7 +105,8 @@ if names != ADMIN:
     raise SystemExit(f"admin tools/list mismatch: {sorted(names)}")
 print("admin key -> all tools")
 
-meta_url = url.rsplit("/mcp", 1)[0] + "/.well-known/oauth-protected-resource/mcp"
+origin = f"{parsed.scheme}://{parsed.netloc}"
+meta_url = origin + "/.well-known/oauth-protected-resource/mcp"
 req = urllib.request.Request(meta_url, headers={"User-Agent": UA})
 try:
     with urllib.request.urlopen(req) as resp:
