@@ -24,6 +24,9 @@ export const TEXT_LIMITS: Record<string, number> = {
   outcome: 16,
   bot_token: 128,
   note: 500,
+  caller_agent_id: 128,
+  change_id: 128,
+  admin_agent_id: 128,
 };
 
 export const MAX_ITEMS = 50;
@@ -121,10 +124,14 @@ const KNOWN_FIELDS = new Set([
   "error_kind",
   "change_id",
   "caller_agent_id",
+  "admin_agent_id",
   "bot_token",
   "note",
   "claim_id",
 ]);
+const ID_FIELDS = new Set(["agent_id", "caller_agent_id", "change_id", "claim_id", "admin_agent_id"]);
+const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+const UUID_FULL_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 export function isSecretField(name: string): boolean {
   if (KNOWN_FIELDS.has(name)) return false;
@@ -173,6 +180,29 @@ function randomChunk(chunk: string): boolean {
   }
   if (n >= 20 && /^\d+$/.test(chunk)) return true;
   return false;
+}
+
+export function isIdField(name: string): boolean {
+  return ID_FIELDS.has(name) || (KNOWN_FIELDS.has(name) && name.endsWith("_id"));
+}
+
+export function validateIdValue(value: string, field: string): void {
+  const textValue = value.trim();
+  if (field === "change_id" || field === "claim_id") {
+    if (!/^[1-9][0-9]{0,9}$/.test(textValue) || Number(textValue) > 1_000_000_000) {
+      throw new RollcallError(`${field}: must be a positive integer id.`);
+    }
+    return;
+  }
+  const limit = TEXT_LIMITS[field] ?? 128;
+  if (!textValue) throw new RollcallError(`${field}: must not be empty.`);
+  if (textValue.length > limit) {
+    throw new RollcallError(`${field}: maximum length is ${limit} characters.`);
+  }
+  if (UUID_FULL_RE.test(textValue) || AGENT_ID_RE.test(textValue)) return;
+  throw new RollcallError(
+    `${field}: use letters, digits, dots, underscores, colons, or hyphens, starting with a letter or digit.`,
+  );
 }
 
 export function looksLikeSecret(value: string, allowUuid = false): boolean {
@@ -235,7 +265,9 @@ export function screen(value: unknown, field = "input"): void {
       if ([...v].some((c) => ["Cc", "Cf", "Cs"].includes(category(c)))) {
         const cleaned = [...v].filter((c) => !["Cf", "Cs"].includes(category(c))).join("");
         const spaced = [...cleaned].map((c) => (category(c) === "Cc" ? " " : c)).join("");
-        if (
+        if (isIdField(label)) {
+          validateIdValue(cleaned, label);
+        } else if (
           label !== "bot_token" &&
           (looksLikeSecret(cleaned, label === "agent_id") ||
             looksLikeSecret(spaced, label === "agent_id"))
@@ -244,7 +276,9 @@ export function screen(value: unknown, field = "input"): void {
         }
         throw new RollcallError(`${label}: control characters and line breaks are not allowed.`);
       }
-      if (label !== "bot_token" && looksLikeSecret(v, label === "agent_id")) {
+      if (isIdField(label)) {
+        validateIdValue(v, label);
+      } else if (label !== "bot_token" && looksLikeSecret(v, label === "agent_id")) {
         throw new RollcallError(`${label}: possible secret rejected. Store labels only.`);
       }
     } else if (v && typeof v === "object" && !Array.isArray(v)) {

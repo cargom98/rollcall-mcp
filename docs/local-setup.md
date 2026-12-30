@@ -8,7 +8,7 @@ This guide sets up the Python rollcall server on a fresh Linux machine. Bots con
 - Python 3.11 or later (`python3 --version`)
 - `git`
 - Optional: [`uv`](https://docs.astral.sh/uv/) for creating the virtual environment
-- Optional, for local Worker development: Node.js 20 or later and npm
+- Optional, for local Worker development: Node.js 22.19 or later and npm
 
 The package is `rollcall-mcp`. It installs the `rollcall` command.
 
@@ -219,7 +219,7 @@ Tests use temporary databases. The 0.3.0 hybrid eval on `evals/routing.yaml` is 
 
 This subsection runs the Cloudflare Worker on the same machine. It does not deploy.
 
-Prerequisites: Node.js 20 or later.
+Prerequisites: Node.js 22.19 or later.
 
 ```sh
 cd cloudflare

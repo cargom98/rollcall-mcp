@@ -60,8 +60,26 @@ def test_contract_tool_scopes_and_required_args(servers):
         assert required == set(spec["required"])
 
 
+def _servers_for(store, monkeypatch, bind_admin=None):
+    if bind_admin:
+        monkeypatch.setenv("ADMIN_AGENT_IDS", bind_admin)
+        read_key = store.create_admin_key("contract-reader", "read", bind_admin)
+        manage_key = store.create_admin_key("contract-manager", "manage", bind_admin)
+    else:
+        monkeypatch.delenv("ADMIN_AGENT_IDS", raising=False)
+        read_key = store.create_admin_key("contract-reader", "read")
+        manage_key = store.create_admin_key("contract-manager", "manage")
+    agent = create_server("agent", store)
+    monkeypatch.setenv("ROLLCALL_ADMIN_KEY", read_key)
+    read = create_server("admin", store)
+    monkeypatch.setenv("ROLLCALL_ADMIN_KEY", manage_key)
+    manage = create_server("admin", store)
+    return {"agent": agent, "admin_read": read, "admin_manage": manage}
+
+
 @pytest.mark.parametrize("scenario", CONTRACT["scenarios"], ids=lambda s: s["name"])
-def test_contract_scenarios(servers, scenario):
+def test_contract_scenarios(store, monkeypatch, scenario):
+    servers = _servers_for(store, monkeypatch, scenario.get("bind_admin"))
     saved = {}
     for step in scenario["steps"]:
         payload, error = _call(
