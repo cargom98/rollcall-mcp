@@ -100,7 +100,7 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
   const lockActive = scope === "agent";
   const server = new McpServer({
     name: scope === "agent" ? "rollcall" : "rollcall-admin",
-    version: "0.5.0",
+    version: "0.5.1",
   });
   const allowed = toolsFor(scope);
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 (unreleased)
+## 0.5.1 (2026-12-29)
 
 ### Fixed
 - CI on Python 3.11: `constraints.txt` now pins the latest 3.11-compatible `numpy` and `rpds-py` (`2.4.6` and `2026.9.1`) and keeps `2.6.0` / `2026.12.2` on Python 3.12+. `requires-python` stays `>=3.11`.
