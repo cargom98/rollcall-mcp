@@ -258,3 +258,41 @@ scenarios:
         expect:
           name: Hotel Finder
           status: active
+  - name: uuid admin binding succeeds
+    bind_admin: "00000000-1111-2222-3333-444444444444"
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+          name: UUID Bot
+          purpose: Exercise UUID agent ids on register and update.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+          agent.status: pending
+          agent.agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+      - scope: admin_manage
+        tool: approve_agent
+        args:
+          agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+          caller_agent_id: 00000000-1111-2222-3333-444444444444
+        expect:
+          status: active
+          agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+      - scope: agent
+        tool: update_agent
+        args:
+          agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+          purpose: Keep UUID agent ids working after an update.
+        expect:
+          queued: true
+          agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+      - scope: admin_read
+        tool: list_pending_changes
+        args:
+          caller_agent_id: 00000000-1111-2222-3333-444444444444
+        expect:
+          changes.0.agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
+          changes.0.status: pending

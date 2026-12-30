@@ -14,7 +14,7 @@ Do not commit keys. `./deploy.sh` never prints them. Never put a real key, token
 
 - A Cloudflare account with **Workers**, **D1**, **Workers KV**, and **Workers AI** enabled
 - A GitHub OAuth app, used only to sign the owner in before an MCP client is granted a scope. Setup: [Cloudflare OAuth and GitHub](cloudflare-oauth-github.md)
-- Node.js 20 or later and npm (`node --version`)
+- Node.js 22.19 or later and npm (`node --version`)
 - Python 3 and OpenSSL (`python3` and `openssl` are required by `./deploy.sh`)
 - Git clone of this repository
 

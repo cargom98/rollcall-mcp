@@ -39,7 +39,11 @@ def test_rejects_secret_field_names(field):
 
 
 def test_normal_values_and_uuid():
+    uid = "00000000-1111-2222-3333-444444444444"
     assert v.agent_id("d7ab2acd-67e3-4c6a-b12e-0b1f8afa2f89")
+    assert v.agent_id(uid)
+    v.screen({"agent_id": uid, "caller_agent_id": uid, "change_id": 1})
+    v.screen({"caller_agent_id": uid})
     data = v.profile_fields({
         "name": "Home · Pool",
         "purpose": "Monitor the pool, e.g. check temperature. Report risk-based problems.",
