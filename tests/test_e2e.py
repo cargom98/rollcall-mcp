@@ -12,12 +12,15 @@ from rollcall.storage import Store
 AGENT_TOOLS = {
     "register_agent", "update_agent", "heartbeat", "report_usage",
     "who_handles", "get_my_record", "route_feedback",
+    "claim_agent", "collect_token",
 }
 ADMIN_TOOLS = {
     "list_agents", "get_agent", "approve_agent", "reject_agent", "retire_agent",
     "find_overlaps", "access_vs_use", "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health",
     "list_pending_changes", "approve_pending_change", "reject_pending_change",
+    "list_claims", "approve_claim", "reject_claim",
+    "reissue_bot_token", "revoke_bot_token",
 }
 
 
@@ -87,10 +90,13 @@ def test_stdio_end_to_end(db_path, tmp_path):
                         routines=[{"name": "Check pool", "schedule": "Daily at 09:00"}],
                     ),
                 ]
+                tokens = {}
                 for sample in samples:
                     result = payload(await agent.call_tool("register_agent", sample))
                     assert result["created"] is True
                     assert result["agent"]["status"] == "pending"
+                    assert result["bot_token"].startswith("rc_bot_")
+                    tokens[sample["agent_id"]] = result["bot_token"]
 
                 assert payload(await agent.call_tool("who_handles", {"request": "Find a hotel room"}))["matches"] == []
 
@@ -99,36 +105,49 @@ def test_stdio_end_to_end(db_path, tmp_path):
                         "get_agent", "approve_agent", "reject_agent", "retire_agent"
                     } else {}
                     error_text(await agent.call_tool(name, args))
-                assert payload(await agent.call_tool("get_my_record", {"agent_id": "pool"}))["status"] == "pending"
+                assert payload(await agent.call_tool(
+                    "get_my_record", {"agent_id": "pool", "bot_token": tokens["pool"]}
+                ))["status"] == "pending"
 
                 for aid in ("hotel-one", "hotel-two", "pool"):
                     approved = payload(await admin.call_tool("approve_agent", {"agent_id": aid}))
                     assert approved["status"] == "active"
 
-                repeated = payload(await agent.call_tool("register_agent", samples[0]))
+                repeated = payload(await agent.call_tool(
+                    "register_agent", {**samples[0], "bot_token": tokens["hotel-one"]}
+                ))
                 assert repeated["queued"] is False
                 assert repeated["agent"]["status"] == "active"
+                assert "bot_token" not in repeated
 
                 updated = payload(await agent.call_tool(
-                    "update_agent", {"agent_id": "pool", "purpose": "Monitor swimming pool temperature and chemistry."}
+                    "update_agent", {
+                        "agent_id": "pool",
+                        "bot_token": tokens["pool"],
+                        "purpose": "Monitor swimming pool temperature and chemistry.",
+                    }
                 ))
                 assert updated["queued"] is True
-                assert payload(await agent.call_tool("get_my_record", {"agent_id": "pool"}))["purpose"] == samples[2]["purpose"]
+                assert payload(await agent.call_tool(
+                    "get_my_record", {"agent_id": "pool", "bot_token": tokens["pool"]}
+                ))["purpose"] == samples[2]["purpose"]
                 approved_change = payload(await admin.call_tool(
                     "approve_pending_change", {"change_id": updated["change_id"]}
                 ))
                 assert approved_change["agent"]["purpose"] == "Monitor swimming pool temperature and chemistry."
-                heartbeat = payload(await agent.call_tool("heartbeat", {"agent_id": "pool"}))
+                heartbeat = payload(await agent.call_tool(
+                    "heartbeat", {"agent_id": "pool", "bot_token": tokens["pool"]}
+                ))
                 assert heartbeat["last_heartbeat"]
 
                 for args in [
-                    {"agent_id": "pool", "status": "rejected"},
-                    {"agent_id": "pool", "password": secret},
-                    {"agent_id": "pool", "accounts": [secret]},
-                    {"agent_id": "pool", secret: "value"},
-                    {"agent_id": "pool", "routines": [{"name": "daily", "schedule": secret}]},
-                    {"agent_id": "pool", "can_spend": "yes"},
-                    {"agent_id": "pool", "unknown": 1},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], "status": "rejected"},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], "password": secret},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], "accounts": [secret]},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], secret: "value"},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], "routines": [{"name": "daily", "schedule": secret}]},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], "can_spend": "yes"},
+                    {"agent_id": "pool", "bot_token": tokens["pool"], "unknown": 1},
                 ]:
                     message = error_text(await agent.call_tool("update_agent", args))
                     assert secret not in message
@@ -139,10 +158,12 @@ def test_stdio_end_to_end(db_path, tmp_path):
                 assert all({"agent_id", "name", "purpose", "score"} <= set(m) for m in routed["matches"])
 
                 payload(await agent.call_tool("report_usage", {
-                    "agent_id": "hotel-one", "connector": "marriott", "tool": "search_hotels", "count": 2,
+                    "agent_id": "hotel-one", "bot_token": tokens["hotel-one"],
+                    "connector": "marriott", "tool": "search_hotels", "count": 2,
                 }))
                 payload(await agent.call_tool("report_usage", {
-                    "agent_id": "hotel-one", "connector": "drive", "tool": "list_files",
+                    "agent_id": "hotel-one", "bot_token": tokens["hotel-one"],
+                    "connector": "drive", "tool": "list_files",
                 }))
 
                 overlap = payload(await admin.call_tool("find_overlaps", {"threshold": 0.5}))["overlaps"]
@@ -177,7 +198,9 @@ def test_stdio_end_to_end(db_path, tmp_path):
 
             # A new process sees the persisted state.
             async with connect("agent", db_path, errlog) as agent:
-                assert payload(await agent.call_tool("get_my_record", {"agent_id": "pool"}))["status"] == "active"
+                assert payload(await agent.call_tool(
+                    "get_my_record", {"agent_id": "pool", "bot_token": tokens["pool"]}
+                ))["status"] == "active"
 
     with log_path.open("w") as errlog:
         anyio.run(scenario, errlog)

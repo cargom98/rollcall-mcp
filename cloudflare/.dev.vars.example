@@ -7,6 +7,11 @@ ADMIN_KEY=replace-with-a-local-admin-key
 # ADMIN_AGENT_IDS=admin-bot-id
 # ADMIN_KEY_AGENT_ID=admin-bot-id
 # ADMIN_READ_KEY_AGENT_ID=admin-bot-id
+# Require bot tokens for records that already have one, and refuse unclaimed
+# legacy records until they claim. Default true. Set false only during rollout.
+# REQUIRE_BOT_TOKENS=true
+# Optional pepper mixed into token hashes. Leave unset unless both sides share it.
+# BOT_TOKEN_PEPPER=
 SESSION_SECRET=replace-with-a-long-random-session-secret
 GITHUB_CLIENT_ID=replace-with-github-oauth-client-id
 GITHUB_CLIENT_SECRET=replace-with-github-oauth-client-secret

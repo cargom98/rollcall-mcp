@@ -22,6 +22,8 @@ export const TEXT_LIMITS: Record<string, number> = {
   does_not_handle: 300,
   error_kind: 120,
   outcome: 16,
+  bot_token: 128,
+  note: 500,
 };
 
 export const MAX_ITEMS = 50;
@@ -119,6 +121,9 @@ const KNOWN_FIELDS = new Set([
   "error_kind",
   "change_id",
   "caller_agent_id",
+  "bot_token",
+  "note",
+  "claim_id",
 ]);
 
 export function isSecretField(name: string): boolean {
@@ -231,14 +236,15 @@ export function screen(value: unknown, field = "input"): void {
         const cleaned = [...v].filter((c) => !["Cf", "Cs"].includes(category(c))).join("");
         const spaced = [...cleaned].map((c) => (category(c) === "Cc" ? " " : c)).join("");
         if (
-          looksLikeSecret(cleaned, label === "agent_id") ||
-          looksLikeSecret(spaced, label === "agent_id")
+          label !== "bot_token" &&
+          (looksLikeSecret(cleaned, label === "agent_id") ||
+            looksLikeSecret(spaced, label === "agent_id"))
         ) {
           throw new RollcallError(`${label}: possible secret rejected. Store labels only.`);
         }
         throw new RollcallError(`${label}: control characters and line breaks are not allowed.`);
       }
-      if (looksLikeSecret(v, label === "agent_id")) {
+      if (label !== "bot_token" && looksLikeSecret(v, label === "agent_id")) {
         throw new RollcallError(`${label}: possible secret rejected. Store labels only.`);
       }
     } else if (v && typeof v === "object" && !Array.isArray(v)) {

@@ -11,6 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from . import admin_binding
 from . import admin_keys
+from . import bot_tokens
 from . import validation as v
 from .storage import Store
 from .validation import DataClass, RollcallError, Routine, Status
@@ -39,6 +40,7 @@ def protect_logging() -> None:
 
 class RegistryServer(FastMCP):
     _admin_db: Store | None = None
+    _store: Store
 
     def _authorize(self, name: str, arguments: dict[str, Any]) -> None:
         if self._admin_db is None:
@@ -83,6 +85,15 @@ class RegistryServer(FastMCP):
                     raise RollcallError(f"{key}: null is not allowed; omit the field instead.")
             call_args = dict(arguments)
             call_args.pop("caller_agent_id", None)
+            if name in bot_tokens.IDENTITY_TOOLS:
+                aid = call_args.get("agent_id")
+                token = call_args.get("bot_token")
+                creating = name == "register_agent" and isinstance(aid, str) and not self._store.agent_exists(aid)
+                if not creating:
+                    self._store.authorize_bot_token(
+                        aid, token, name,
+                        actor="agent" if self._admin_db is None else "admin",
+                    )
             # Invoke the application function directly so no implicit coercion or
             # framework validation error can expose submitted values.
             return tool.fn(**call_args)
@@ -110,11 +121,14 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         identity = db.authenticate_admin(digest)
     instructions = (
         "Register each bot with its own platform ID and keep its inventory record current. "
-        "Store account labels only, never credentials. New registrations require owner approval."
+        "Store account labels only, never credentials. New registrations require owner approval. "
+        "Save the bot_token from the first registration in this bot's private storage and send it "
+        "on later register_agent, update_agent, heartbeat, report_usage, get_my_record, and route_feedback calls."
         if role == "agent"
         else "Owner-only inventory administration for rollcall."
     )
     server = RegistryServer(f"rollcall-{role}", instructions=instructions, log_level="WARNING")
+    server._store = db
     if identity is not None:
         server._admin_db = db
         server._admin_digest = digest
@@ -167,6 +181,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         example_requests: list[str] | None = None,
         keywords: list[str] | None = None,
         does_not_handle: list[str] | None = None,
+        bot_token: str | None = None,
     ) -> dict[str, Any]:
         """Register a bot as pending owner approval. Re-registering updates supplied fields and keeps status. Use account labels only, never credentials."""
         fields = dict(
@@ -195,6 +210,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         example_requests: list[str] | None = None,
         keywords: list[str] | None = None,
         does_not_handle: list[str] | None = None,
+        bot_token: str | None = None,
     ) -> dict[str, Any]:
         """Partially update a registered bot. Supplied lists replace existing lists. Status can only be changed by the owner."""
         fields = dict(
@@ -207,7 +223,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         return db.update(agent_id, _supplied(fields), actor=actor, lock_active=lock_active)
 
     @tool
-    def heartbeat(agent_id: str) -> dict[str, Any]:
+    def heartbeat(agent_id: str, bot_token: str | None = None) -> dict[str, Any]:
         """Record that a registered bot is still active."""
         return db.heartbeat(agent_id, actor=actor)
 
@@ -219,6 +235,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         count: int = 1,
         outcome: Literal["ok", "error"] | None = None,
         error_kind: str | None = None,
+        bot_token: str | None = None,
     ) -> dict[str, Any]:
         """Add connector and tool usage counts. Optionally report outcome (ok or error) and a short error_kind label. Do not include tool arguments, results, or raw error text."""
         return db.report_usage(agent_id, connector, tool, count, outcome, error_kind, actor=actor)
@@ -230,15 +247,26 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
 
     @tool
     def route_feedback(
-        agent_id: str, request: str, outcome: Literal["mine", "not_mine", "partial"]
+        agent_id: str, request: str, outcome: Literal["mine", "not_mine", "partial"],
+        bot_token: str | None = None,
     ) -> dict[str, Any]:
         """Report whether a routed request belonged to this bot: mine, not_mine, or partial. Used to improve later routing."""
         return db.route_feedback(agent_id, request, outcome, actor=actor)
 
     @tool
-    def get_my_record(agent_id: str) -> dict[str, Any]:
+    def get_my_record(agent_id: str, bot_token: str | None = None) -> dict[str, Any]:
         """Read the inventory record for the given bot ID, with quality hints for improving routing."""
         return db.my_record(agent_id)
+
+    @tool
+    def claim_agent(agent_id: str, note: str) -> dict[str, Any]:
+        """Request a bot token for an existing record that has none. Creates a pending owner review claim."""
+        return db.claim_agent(agent_id, note, actor=actor)
+
+    @tool
+    def collect_token(agent_id: str, claim_id: int) -> dict[str, Any]:
+        """Collect a bot token once after the owner approved a claim or reissue."""
+        return db.collect_token(agent_id, claim_id, actor=actor)
 
     @tool
     def list_agents(status: Status | None = None, section: str | None = None) -> dict[str, Any]:
@@ -318,6 +346,31 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         """Reject a queued profile change and leave the approved bot record unchanged."""
         return db.resolve_pending_change(change_id, "rejected", admin_digest=digest)
 
+    @tool
+    def list_claims(status: str | None = None) -> dict[str, Any]:
+        """List bot-token claims. Defaults to claims still waiting for owner review."""
+        return {"claims": db.list_claims("pending" if status is None else status)}
+
+    @tool
+    def approve_claim(claim_id: int) -> dict[str, Any]:
+        """Approve a bot-token claim so the bot can collect its token once."""
+        return db.resolve_claim(claim_id, "approved", admin_digest=digest)
+
+    @tool
+    def reject_claim(claim_id: int) -> dict[str, Any]:
+        """Reject a bot-token claim and leave the record without a token."""
+        return db.resolve_claim(claim_id, "rejected", admin_digest=digest)
+
+    @tool
+    def reissue_bot_token(agent_id: str) -> dict[str, Any]:
+        """Revoke the current bot token and create a collectable replacement."""
+        return db.reissue_bot_token(agent_id, admin_digest=digest)
+
+    @tool
+    def revoke_bot_token(agent_id: str) -> dict[str, Any]:
+        """Revoke the current bot token without issuing a replacement."""
+        return db.revoke_bot_token(agent_id, admin_digest=digest)
+
     return server
 
 
@@ -337,7 +390,7 @@ def _limit_schema(schema: dict[str, Any], limit: int, key: str) -> None:
             schema.update(minimum=1, maximum=v.MAX_COUNT)
         elif key == "days":
             schema.update(minimum=1, maximum=v.MAX_DAYS)
-        elif key == "change_id":
+        elif key in {"change_id", "claim_id"}:
             schema.update(minimum=1, maximum=1_000_000_000)
     elif schema.get("type") == "number" and key == "threshold":
         schema.update(minimum=0, maximum=1)

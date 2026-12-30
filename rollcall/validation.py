@@ -36,6 +36,8 @@ TEXT_LIMITS = {
     "does_not_handle": 300,
     "error_kind": 120,
     "outcome": 16,
+    "bot_token": 128,
+    "note": 500,
 }
 MAX_ITEMS = 50
 MAX_DATA_CLASSES = 7
@@ -133,6 +135,7 @@ SECRET_COMPACT = (
 KNOWN_FIELDS = set(TEXT_LIMITS) | set(PROFILE_FIELDS) | {
     "agent_id", "count", "days", "threshold", "status", "format",
     "outcome", "error_kind", "change_id", "caller_agent_id",
+    "bot_token", "note", "claim_id",
 }
 
 
@@ -240,13 +243,15 @@ def screen(value: Any, field: str = "input") -> None:
                 cleaned = "".join(
                     c for c in v if unicodedata.category(c) not in {"Cf", "Cs"}
                 )
-                if looks_like_secret(cleaned, allow_uuid=label == "agent_id") or looks_like_secret(
-                    "".join(c if unicodedata.category(c) != "Cc" else " " for c in cleaned),
-                    allow_uuid=label == "agent_id",
+                if label != "bot_token" and (
+                    looks_like_secret(cleaned, allow_uuid=label == "agent_id") or looks_like_secret(
+                        "".join(c if unicodedata.category(c) != "Cc" else " " for c in cleaned),
+                        allow_uuid=label == "agent_id",
+                    )
                 ):
                     raise RollcallError(f"{label}: possible secret rejected. Store labels only.")
                 raise RollcallError(f"{label}: control characters and line breaks are not allowed.")
-            if looks_like_secret(v, allow_uuid=label == "agent_id"):
+            if label != "bot_token" and looks_like_secret(v, allow_uuid=label == "agent_id"):
                 raise RollcallError(f"{label}: possible secret rejected. Store labels only.")
         elif isinstance(v, dict):
             for k, item in v.items():

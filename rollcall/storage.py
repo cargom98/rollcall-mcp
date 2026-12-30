@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator
 
 from . import admin_keys
 from .admin_keys import AdminKeys
+from . import bot_tokens
 from . import validation as v
 from . import embeddings
 from .matching import quality_hints, rank, stale_days
@@ -133,21 +134,33 @@ AGENT_COLUMNS = (
 ADDED_AGENT_COLUMNS = ("example_requests", "keywords", "does_not_handle")
 
 
-PENDING_CHANGES_SQL = """
-CREATE TABLE IF NOT EXISTS pending_agent_changes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    agent_id TEXT NOT NULL REFERENCES agents(agent_id),
-    requested_by TEXT NOT NULL,
-    changes TEXT NOT NULL,
-    proposed TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
-    resolved_at TEXT,
-    resolved_by TEXT
-);
-CREATE INDEX IF NOT EXISTS pending_agent_changes_status ON pending_agent_changes(status, id);
-CREATE INDEX IF NOT EXISTS pending_agent_changes_agent ON pending_agent_changes(agent_id, status);
-"""
+TOKEN_AGENT_COLUMNS = ("bot_token_hash", "bot_token_issued_at", "bot_token_revoked_at")
+
+
+def _backup_before_token_migration(conn: sqlite3.Connection, path: Path) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(agents)")}
+    if "bot_token_hash" in existing:
+        return
+    try:
+        count = conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
+    except sqlite3.Error:
+        return
+    if not count:
+        return
+    backup_dir = path.parent / "backups"
+    try:
+        backup_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(backup_dir, 0o700, follow_symlinks=False)
+        dest_path = backup_dir / f"{path.name}.pre-0.6.0"
+        dest = sqlite3.connect(dest_path)
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+        os.chmod(dest_path, 0o600, follow_symlinks=False)
+    except OSError:
+        # Migration still proceeds; the owner can restore from an earlier copy.
+        return
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -155,7 +168,29 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for column in ADDED_AGENT_COLUMNS:
         if column not in existing:
             conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'")
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(agents)")}
+    for column in TOKEN_AGENT_COLUMNS:
+        if column not in existing:
+            conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "bot_claims" not in tables:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bot_claims (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+                note TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('claim', 'reissue')),
+                status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'collected')),
+                created_at TEXT NOT NULL,
+                resolved_at TEXT,
+                resolved_by TEXT,
+                collected_at TEXT
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS bot_claims_status ON bot_claims(status, id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS bot_claims_agent ON bot_claims(agent_id, status)")
     if "pending_agent_changes" not in tables:
         conn.execute(
             """
@@ -207,6 +242,8 @@ def _encode(key: str, value: Any) -> Any:
 
 def _decode(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
+    for key in TOKEN_AGENT_COLUMNS:
+        result.pop(key, None)
     for key in v.LIST_FIELDS:
         result[key] = json.loads(result[key]) if result.get(key) is not None else []
     for key in ("can_send_external", "can_spend"):
@@ -316,6 +353,9 @@ class Store(AdminKeys):
                             if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
                                 raise
                             time.sleep(0.05)
+                    # Backup before the write transaction. sqlite3_backup can stall
+                    # if the source connection already holds BEGIN IMMEDIATE.
+                    _backup_before_token_migration(conn, self.path)
                     conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
                     conn.execute("BEGIN IMMEDIATE")
                     try:
@@ -483,8 +523,15 @@ class Store(AdminKeys):
                 conn, stamp, actor, aid, "create",
                 {k: {"old": None, "new": record[k]} for k in AGENT_COLUMNS},
             )
+            token = self._issue_token(conn, aid, stamp, actor)
             record = self._get(conn, aid)
-            return {"created": True, "agent": record, "quality_hints": quality_hints(record)}
+            return {
+                "created": True,
+                "agent": record,
+                "quality_hints": quality_hints(record),
+                "bot_token": token,
+                "bot_token_notice": bot_tokens.SAVE_NOTICE,
+            }
 
     def update(
         self,
@@ -667,6 +714,275 @@ class Store(AdminKeys):
     def my_record(self, aid: str) -> dict[str, Any]:
         record = self.get(aid)
         return {**record, "quality_hints": quality_hints(record)}
+
+    def _issue_token(self, conn, aid: str, stamp: str, actor: str) -> str:
+        token = bot_tokens.generate_token()
+        conn.execute(
+            """
+            UPDATE agents
+            SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL
+            WHERE agent_id = ?
+            """,
+            (bot_tokens.hash_token(token), stamp, aid),
+        )
+        self._audit(conn, stamp, actor, aid, "bot_token_issue", {"issued": True})
+        return token
+
+    def _token_hash(self, conn, aid: str) -> str | None:
+        row = conn.execute(
+            "SELECT bot_token_hash FROM agents WHERE agent_id = ?", (aid,)
+        ).fetchone()
+        if row is None:
+            return None
+        return row["bot_token_hash"]
+
+    def authorize_bot_token(
+        self,
+        aid: str,
+        token: str | None,
+        tool: str,
+        *,
+        actor: str = "agent",
+        allow_missing_agent: bool = False,
+    ) -> None:
+        aid = v.agent_id(aid)
+        parsed = None
+        invalid = False
+        if token is not None:
+            try:
+                parsed = bot_tokens.parse_token(token)
+            except RollcallError:
+                invalid = True
+        with self.transaction(write=True) as conn:
+            row = conn.execute(
+                "SELECT bot_token_hash FROM agents WHERE agent_id = ?", (aid,)
+            ).fetchone()
+            if row is None:
+                if allow_missing_agent:
+                    return
+                raise RollcallError("Agent is not registered.")
+            stored = row["bot_token_hash"]
+            reason = None
+            if stored:
+                if parsed is None:
+                    reason = "missing" if not invalid else "mismatch"
+                elif not bot_tokens.tokens_match(parsed, stored):
+                    reason = "mismatch"
+            elif bot_tokens.require_bot_tokens():
+                reason = "unclaimed" if parsed is None and not invalid else "mismatch"
+            if reason is None:
+                return
+            self._audit(
+                conn, self.stamp(), actor, aid, "bot_token",
+                {"decision": "denied_bot_token", "tool": tool, "reason": reason},
+            )
+        raise RollcallError("bot_token is required and must match this agent.")
+
+    def agent_exists(self, aid: str) -> bool:
+        aid = v.agent_id(aid)
+        with self.transaction() as conn:
+            return conn.execute(
+                "SELECT 1 FROM agents WHERE agent_id = ?", (aid,)
+            ).fetchone() is not None
+
+    def claim_agent(self, aid: str, note: str, *, actor: str = "agent") -> dict[str, Any]:
+        aid = v.agent_id(aid)
+        note = v.text(note, "note")
+        with self.transaction(write=True) as conn:
+            self._get(conn, aid)
+            if self._token_hash(conn, aid):
+                raise RollcallError("This agent already has a bot token.")
+            pending = conn.execute(
+                """
+                SELECT id FROM bot_claims
+                WHERE agent_id = ? AND kind = 'claim' AND status = 'pending'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (aid,),
+            ).fetchone()
+            if pending:
+                return {
+                    "claim_id": pending["id"],
+                    "agent_id": aid,
+                    "status": "pending",
+                    "kind": "claim",
+                }
+            stamp = self.stamp()
+            cursor = conn.execute(
+                """
+                INSERT INTO bot_claims(agent_id, note, kind, status, created_at)
+                VALUES (?, ?, 'claim', 'pending', ?)
+                """,
+                (aid, note, stamp),
+            )
+            self._audit(
+                conn, stamp, actor, aid, "claim_agent",
+                {"claim_id": cursor.lastrowid, "kind": "claim"},
+            )
+            return {
+                "claim_id": cursor.lastrowid,
+                "agent_id": aid,
+                "status": "pending",
+                "kind": "claim",
+            }
+
+    def list_claims(self, status: str = "pending") -> list[dict[str, Any]]:
+        wanted = v.choice(status, "status", ("pending", "approved", "rejected", "collected"))
+        with self.transaction() as conn:
+            return [
+                dict(r) for r in conn.execute(
+                    """
+                    SELECT id, agent_id, note, kind, status, created_at, resolved_at, resolved_by, collected_at
+                    FROM bot_claims WHERE status = ? ORDER BY id
+                    """,
+                    (wanted,),
+                )
+            ]
+
+    def resolve_claim(
+        self,
+        claim_id: int,
+        decision: str,
+        *,
+        admin_digest: str | None = None,
+    ) -> dict[str, Any]:
+        claim_id = v.integer(claim_id, "claim_id", 1, 1_000_000_000)
+        if decision not in ("approved", "rejected"):
+            raise RollcallError("Invalid claim decision.")
+        with self.transaction(write=True) as conn:
+            self._require_manage(conn, admin_digest)
+            row = conn.execute("SELECT * FROM bot_claims WHERE id = ?", (claim_id,)).fetchone()
+            if row is None:
+                raise RollcallError("Claim was not found.")
+            if row["status"] != "pending":
+                raise RollcallError("Claim is already resolved.")
+            if decision == "approved" and self._token_hash(conn, row["agent_id"]):
+                raise RollcallError("This agent already has a bot token.")
+            stamp = self.stamp()
+            conn.execute(
+                """
+                UPDATE bot_claims
+                SET status = ?, resolved_at = ?, resolved_by = 'admin'
+                WHERE id = ?
+                """,
+                (decision, stamp, claim_id),
+            )
+            self._audit(
+                conn, stamp, "admin", row["agent_id"],
+                "approve_claim" if decision == "approved" else "reject_claim",
+                {"claim_id": claim_id, "kind": row["kind"]},
+            )
+            return {
+                "claim_id": claim_id,
+                "agent_id": row["agent_id"],
+                "status": decision,
+                "kind": row["kind"],
+            }
+
+    def collect_token(self, aid: str, claim_id: int, *, actor: str = "agent") -> dict[str, Any]:
+        aid = v.agent_id(aid)
+        claim_id = v.integer(claim_id, "claim_id", 1, 1_000_000_000)
+        with self.transaction(write=True) as conn:
+            self._get(conn, aid)
+            row = conn.execute("SELECT * FROM bot_claims WHERE id = ?", (claim_id,)).fetchone()
+            if row is None or row["agent_id"] != aid:
+                raise RollcallError("Claim was not found.")
+            if row["status"] == "collected":
+                raise RollcallError("This token was already collected.")
+            if row["status"] != "approved":
+                raise RollcallError("Claim is not approved.")
+            if row["kind"] == "claim" and self._token_hash(conn, aid):
+                raise RollcallError("This agent already has a bot token.")
+            stamp = self.stamp()
+            token = self._issue_token(conn, aid, stamp, actor)
+            conn.execute(
+                """
+                UPDATE bot_claims
+                SET status = 'collected', collected_at = ?
+                WHERE id = ?
+                """,
+                (stamp, claim_id),
+            )
+            self._audit(
+                conn, stamp, actor, aid, "collect_token",
+                {"claim_id": claim_id, "kind": row["kind"]},
+            )
+            return {
+                "agent_id": aid,
+                "claim_id": claim_id,
+                "bot_token": token,
+                "bot_token_notice": bot_tokens.SAVE_NOTICE,
+            }
+
+    def reissue_bot_token(
+        self, aid: str, *, admin_digest: str | None = None
+    ) -> dict[str, Any]:
+        aid = v.agent_id(aid)
+        with self.transaction(write=True) as conn:
+            self._require_manage(conn, admin_digest)
+            self._get(conn, aid)
+            stamp = self.stamp()
+            conn.execute(
+                """
+                UPDATE agents
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?
+                WHERE agent_id = ?
+                """,
+                (stamp, aid),
+            )
+            conn.execute(
+                """
+                UPDATE bot_claims
+                SET status = 'rejected', resolved_at = ?, resolved_by = 'admin'
+                WHERE agent_id = ? AND status IN ('pending', 'approved')
+                """,
+                (stamp, aid),
+            )
+            cursor = conn.execute(
+                """
+                INSERT INTO bot_claims(agent_id, note, kind, status, created_at, resolved_at, resolved_by)
+                VALUES (?, 'reissue', 'reissue', 'approved', ?, ?, 'admin')
+                """,
+                (aid, stamp, stamp),
+            )
+            self._audit(
+                conn, stamp, "admin", aid, "reissue_bot_token",
+                {"claim_id": cursor.lastrowid},
+            )
+            return {
+                "agent_id": aid,
+                "claim_id": cursor.lastrowid,
+                "status": "approved",
+                "kind": "reissue",
+                "collect": "Call collect_token with this agent_id and claim_id to receive the new token once.",
+            }
+
+    def revoke_bot_token(
+        self, aid: str, *, admin_digest: str | None = None
+    ) -> dict[str, Any]:
+        aid = v.agent_id(aid)
+        with self.transaction(write=True) as conn:
+            self._require_manage(conn, admin_digest)
+            self._get(conn, aid)
+            stamp = self.stamp()
+            conn.execute(
+                """
+                UPDATE agents
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?
+                WHERE agent_id = ?
+                """,
+                (stamp, aid),
+            )
+            conn.execute(
+                """
+                UPDATE bot_claims
+                SET status = 'rejected', resolved_at = ?, resolved_by = 'admin'
+                WHERE agent_id = ? AND status IN ('pending', 'approved')
+                """,
+                (stamp, aid),
+            )
+            self._audit(conn, stamp, "admin", aid, "revoke_bot_token", {"revoked": True})
+            return {"agent_id": aid, "revoked": True}
 
     def cached_embeddings(self, model: str, hashes: list[str]) -> dict[str, list[float]]:
         found: dict[str, list[float]] = {}

@@ -13,6 +13,8 @@ export async function handleMcp(
     db: env.DB,
     ai: env.AI,
     staleDays: env.ROLLCALL_STALE_DAYS,
+    requireBotTokens: env.REQUIRE_BOT_TOKENS,
+    botTokenPepper: env.BOT_TOKEN_PEPPER,
   });
   const handler = createMcpHandler(() => createServer(store, auth.scope, auth, env), {
     authContext: { props: auth },

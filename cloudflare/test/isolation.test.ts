@@ -47,9 +47,11 @@ describe("auth and role isolation", () => {
     });
 
     for (const name of ADMIN_TOOLS) {
-      const args = ["get_agent", "approve_agent", "reject_agent", "retire_agent"].includes(name)
+      const args = ["get_agent", "approve_agent", "reject_agent", "retire_agent", "reissue_bot_token", "revoke_bot_token"].includes(name)
         ? { agent_id: "hotel-one" }
-        : {};
+        : ["approve_claim", "reject_claim"].includes(name)
+          ? { claim_id: 1 }
+          : {};
       const result = await callTool(CONNECTOR, name, args);
       const payload = toolPayload(result);
       const denied =

@@ -49,7 +49,7 @@ Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall
 4. A valid OAuth access token, or a static key while `ALLOW_STATIC_KEYS` is not `false`, becomes a scope: `agent`, `admin:read`, or `admin:manage`.
 5. `handleMcp` builds a D1 `Store` and an MCP server that registers only the tools for that scope.
 
-The Worker does not bind a caller to an `agent_id`. The client supplies the id. See the threat notes in the README.
+The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See Bot identity in the README.
 
 ## D1 schema and migrations
 
@@ -69,6 +69,8 @@ Migrations live in `cloudflare/migrations/`. `./deploy.sh` applies them with `wr
 Admin keys are Worker secrets, not D1 rows. Local `admin_keys` are not copied by `./migrate.sh`.
 
 **`0002_approval_lock.sql`** adds `pending_agent_changes`: queued profile diffs for `active` bots, with status `pending`, `approved`, `rejected`, or `superseded`.
+
+**`0003_bot_tokens.sql`** adds `bot_token_hash`, `bot_token_issued_at`, and `bot_token_revoked_at` on `agents`, plus `bot_claims`. Existing rows keep a NULL hash until the bot claims a token.
 
 `who_handles` runs `SELECT * FROM agents` and then loads all `route_feedback` plus recent `usage_outcomes`. That full scan is why D1 rows read grow with fleet size. See [Cloudflare costs](cloudflare-costs.md).
 
@@ -94,6 +96,10 @@ Admin review:
 - `approve_pending_change` / `reject_pending_change` (`admin:manage` only)
 
 Approving applies the proposed fields as `admin` and records `approve_change` in the audit log.
+
+## Bot identity
+
+The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. Existing rows with a NULL hash use `claim_agent`, owner approval, and `collect_token`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
 
 ## Rate limiting
 

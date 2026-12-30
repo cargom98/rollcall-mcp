@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+### Added
+- Per-bot identity tokens on the local server and the Cloudflare Worker. The first `register_agent` returns a one-time `bot_token` (`rc_bot_` prefix). Only a SHA-256 hash is stored, with optional `BOT_TOKEN_PEPPER`.
+- Token checks on re-registration, `update_agent`, `heartbeat`, `report_usage`, `route_feedback`, and `get_my_record`. Failures are audited as `denied_bot_token`. `who_handles` stays open.
+- Claim flow for records that have no token: `claim_agent`, `collect_token`, `list_claims`, `approve_claim`, `reject_claim`.
+- Admin `reissue_bot_token` and `revoke_bot_token`. Owner CLI: `rollcall token reissue|revoke <agent_id>` and `rollcall claims list|approve|reject`.
+- `REQUIRE_BOT_TOKENS` (default true). Set it false during rollout of an existing fleet, then true.
+- SQLite upgrade adds token columns and `bot_claims`, and copies an existing database to `backups/<db>.pre-0.6.0` first. D1 migration `0003_bot_tokens.sql`.
+- Shared contract scenarios for issuance, wrong or missing tokens, `who_handles` without a token, and reissue.
+
+### Changed
+- Agent tools/list is 9. Admin read is 11. Admin manage is 29.
+
+### Known limits
+- The token appears in the registering bot's transcript. A stolen token impersonates that bot. Host-attested identity would be stronger if a host offers it.
+
 ## 0.5.0 (unreleased)
 
 ### Added

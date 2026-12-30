@@ -3,7 +3,7 @@
 version: 1
 tools_list:
   agent:
-    count: 7
+    count: 9
     tools:
       - register_agent
       - update_agent
@@ -12,8 +12,10 @@ tools_list:
       - who_handles
       - get_my_record
       - route_feedback
+      - claim_agent
+      - collect_token
   admin_read:
-    count: 10
+    count: 11
     tools:
       - list_agents
       - get_agent
@@ -25,8 +27,9 @@ tools_list:
       - routing_misses
       - connector_health
       - list_pending_changes
+      - list_claims
   admin_manage:
-    count: 22
+    count: 29
     tools:
       - register_agent
       - update_agent
@@ -35,6 +38,8 @@ tools_list:
       - who_handles
       - get_my_record
       - route_feedback
+      - claim_agent
+      - collect_token
       - list_agents
       - get_agent
       - find_overlaps
@@ -45,11 +50,16 @@ tools_list:
       - routing_misses
       - connector_health
       - list_pending_changes
+      - list_claims
       - approve_agent
       - reject_agent
       - retire_agent
       - approve_pending_change
       - reject_pending_change
+      - approve_claim
+      - reject_claim
+      - reissue_bot_token
+      - revoke_bot_token
 tools:
   register_agent:
     scopes: [agent, admin_manage]
@@ -72,6 +82,12 @@ tools:
   route_feedback:
     scopes: [agent, admin_manage]
     required: [agent_id, request, outcome]
+  claim_agent:
+    scopes: [agent, admin_manage]
+    required: [agent_id, note]
+  collect_token:
+    scopes: [agent, admin_manage]
+    required: [agent_id, claim_id]
   list_agents:
     scopes: [admin_read, admin_manage]
     required: []
@@ -102,6 +118,9 @@ tools:
   list_pending_changes:
     scopes: [admin_read, admin_manage]
     required: []
+  list_claims:
+    scopes: [admin_read, admin_manage]
+    required: []
   approve_agent:
     scopes: [admin_manage]
     required: [agent_id]
@@ -117,6 +136,18 @@ tools:
   reject_pending_change:
     scopes: [admin_manage]
     required: [change_id]
+  approve_claim:
+    scopes: [admin_manage]
+    required: [claim_id]
+  reject_claim:
+    scopes: [admin_manage]
+    required: [claim_id]
+  reissue_bot_token:
+    scopes: [admin_manage]
+    required: [agent_id]
+  revoke_bot_token:
+    scopes: [admin_manage]
+    required: [agent_id]
 scenarios:
   - name: approval lock happy path
     steps:
@@ -133,6 +164,8 @@ scenarios:
         expect:
           created: true
           agent.status: pending
+        save:
+          bot_token: bot_token
       - scope: admin_manage
         tool: approve_agent
         args:
@@ -143,6 +176,7 @@ scenarios:
         tool: update_agent
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
           purpose: Book hotel rooms for family trips.
         expect:
           queued: true
@@ -156,6 +190,7 @@ scenarios:
         tool: get_my_record
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
         expect:
           purpose: Find and compare hotel rooms for trips.
           status: active
@@ -178,6 +213,7 @@ scenarios:
         tool: get_my_record
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
         expect:
           purpose: Book hotel rooms for family trips.
           status: active
@@ -193,6 +229,8 @@ scenarios:
           section: Family
         expect:
           created: true
+        save:
+          bot_token: bot_token
       - scope: admin_manage
         tool: approve_agent
         args:
@@ -203,6 +241,7 @@ scenarios:
         tool: update_agent
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
           status: rejected
         expect:
           error: true
@@ -210,6 +249,7 @@ scenarios:
         tool: get_my_record
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
         expect:
           status: active
   - name: read scope cannot approve
@@ -224,6 +264,8 @@ scenarios:
           section: Family
         expect:
           created: true
+        save:
+          bot_token: bot_token
       - scope: admin_manage
         tool: approve_agent
         args:
@@ -234,6 +276,7 @@ scenarios:
         tool: update_agent
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
           name: Hotel Desk
         expect:
           queued: true
@@ -255,6 +298,196 @@ scenarios:
         tool: get_my_record
         args:
           agent_id: hotel-one
+          bot_token: $bot_token
         expect:
           name: Hotel Finder
           status: active
+  - name: bot token issued once
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+        save:
+          bot_token: bot_token
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+          bot_token: $bot_token
+        expect:
+          created: false
+  - name: wrong bot token cannot update heartbeat or read
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+        save:
+          bot_token: bot_token
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-two
+          name: Hotel Search
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+        save:
+          other_token: bot_token
+      - scope: agent
+        tool: update_agent
+        args:
+          agent_id: hotel-one
+          bot_token: $other_token
+          name: Stolen
+        expect:
+          error: true
+      - scope: agent
+        tool: heartbeat
+        args:
+          agent_id: hotel-one
+          bot_token: $other_token
+        expect:
+          error: true
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+          bot_token: $other_token
+        expect:
+          error: true
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+          bot_token: $bot_token
+        expect:
+          name: Hotel Finder
+  - name: missing bot token is denied
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+      - scope: agent
+        tool: update_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Desk
+        expect:
+          error: true
+      - scope: agent
+        tool: heartbeat
+        args:
+          agent_id: hotel-one
+        expect:
+          error: true
+      - scope: agent
+        tool: get_my_record
+        args:
+          agent_id: hotel-one
+        expect:
+          error: true
+  - name: who_handles works without a bot token
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+      - scope: admin_manage
+        tool: approve_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          status: active
+      - scope: agent
+        tool: who_handles
+        args:
+          request: Find a hotel room
+        expect:
+          matches.0.agent_id: hotel-one
+  - name: reissue invalidates the old bot token
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+        save:
+          bot_token: bot_token
+      - scope: admin_manage
+        tool: reissue_bot_token
+        args:
+          agent_id: hotel-one
+        expect:
+          agent_id: hotel-one
+          status: approved
+          kind: reissue
+        save:
+          claim_id: claim_id
+      - scope: agent
+        tool: heartbeat
+        args:
+          agent_id: hotel-one
+          bot_token: $bot_token
+        expect:
+          error: true
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $claim_id
+        expect:
+          agent_id: hotel-one
+        save:
+          new_token: bot_token
+      - scope: agent
+        tool: heartbeat
+        args:
+          agent_id: hotel-one
+          bot_token: $new_token
+        expect:
+          agent_id: hotel-one
+      - scope: agent
+        tool: collect_token
+        args:
+          agent_id: hotel-one
+          claim_id: $claim_id
+        expect:
+          error: true

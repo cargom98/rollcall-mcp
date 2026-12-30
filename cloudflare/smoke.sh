@@ -46,12 +46,15 @@ UA = f"rollcall-smoke/{version}"
 AGENT = {
     "register_agent", "update_agent", "heartbeat", "report_usage",
     "who_handles", "get_my_record", "route_feedback",
+    "claim_agent", "collect_token",
 }
 ADMIN = AGENT | {
     "list_agents", "get_agent", "approve_agent", "reject_agent", "retire_agent",
     "find_overlaps", "access_vs_use", "stale_agents", "blast_radius",
     "export_inventory", "routing_misses", "connector_health",
     "list_pending_changes", "approve_pending_change", "reject_pending_change",
+    "list_claims", "approve_claim", "reject_claim",
+    "reissue_bot_token", "revoke_bot_token",
 }
 
 def post(key=None):
@@ -95,7 +98,7 @@ if status != 200:
 names = tool_names(body)
 if names != AGENT:
     raise SystemExit(f"connector tools/list mismatch: {sorted(names)}")
-print("connector key -> 7 agent tools")
+print("connector key -> 9 agent tools")
 
 status, body = post(admin)
 if status != 200:

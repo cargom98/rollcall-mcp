@@ -399,6 +399,7 @@ def test_stdio_v030_tools(store, db_path, tmp_path):
                     "example_requests": ["Draft a LinkedIn post about the new article"],
                     "keywords": ["LinkedIn"], "does_not_handle": ["Facebook page posts"],
                 }))
+                linkedin_token = registered["bot_token"]
                 assert registered["agent"]["keywords"] == ["LinkedIn"]
                 assert any("generic" in h for h in registered["quality_hints"])
                 # A 0.2.0 client registers without the new fields.
@@ -407,6 +408,7 @@ def test_stdio_v030_tools(store, db_path, tmp_path):
                     "purpose": "Keeps the shared bot computer healthy on disk space and finds safe cleanup.",
                     "owner": "Carlos Gomez", "section": "GM",
                 }))
+                disk_token = old["bot_token"]
                 assert old["created"] is True and old["quality_hints"]
                 assert payload(await agent.call_tool("who_handles", {"request": "Draft a LinkedIn post"}))["verdict"] == "no_match"
                 for aid in ("linkedin", "disk"):
@@ -415,20 +417,27 @@ def test_stdio_v030_tools(store, db_path, tmp_path):
                 assert routed["matches"][0]["agent_id"] == "linkedin"
                 assert routed["verdict"] in ("match", "weak_match")
                 updated = payload(await agent.call_tool("update_agent", {
-                    "agent_id": "linkedin", "purpose": "Drafts bilingual LinkedIn posts, visuals, and comment replies for Carlos.",
+                    "agent_id": "linkedin", "bot_token": linkedin_token,
+                    "purpose": "Drafts bilingual LinkedIn posts, visuals, and comment replies for Carlos.",
                 }))
                 assert updated["queued"] is True
                 store.resolve_pending_change(updated["change_id"], "approved")
-                mine = payload(await agent.call_tool("get_my_record", {"agent_id": "linkedin"}))
+                mine = payload(await agent.call_tool(
+                    "get_my_record", {"agent_id": "linkedin", "bot_token": linkedin_token}
+                ))
                 assert "quality_hints" in mine and mine["does_not_handle"] == ["Facebook page posts"]
                 feedback = payload(await agent.call_tool("route_feedback", {
-                    "agent_id": "disk", "request": "Draft a LinkedIn post", "outcome": "not_mine",
+                    "agent_id": "disk", "bot_token": disk_token,
+                    "request": "Draft a LinkedIn post", "outcome": "not_mine",
                 }))
                 assert feedback["outcome"] == "not_mine"
                 payload(await agent.call_tool("report_usage", {
-                    "agent_id": "disk", "connector": "shell", "tool": "df", "outcome": "error", "error_kind": "timeout",
+                    "agent_id": "disk", "bot_token": disk_token,
+                    "connector": "shell", "tool": "df", "outcome": "error", "error_kind": "timeout",
                 }))
-                rejected = await agent.call_tool("update_agent", {"agent_id": "disk", "keywords": [SECRET]})
+                rejected = await agent.call_tool(
+                    "update_agent", {"agent_id": "disk", "bot_token": disk_token, "keywords": [SECRET]}
+                )
                 assert rejected.isError
                 misses = payload(await admin.call_tool("routing_misses", {}))
                 assert misses["bots"][0]["agent_id"] == "disk"

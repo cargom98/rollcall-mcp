@@ -1,4 +1,12 @@
 /** D1-backed inventory store. Behavior mirrors the local SQLite Store. */
+import {
+  generateToken,
+  hashToken,
+  parseToken,
+  requireBotTokens,
+  SAVE_NOTICE,
+  tokensMatch,
+} from "./bot-tokens";
 import { embedCached, embedWithAi, type EmbedFn } from "./embeddings";
 import { RollcallError } from "./errors";
 import { document, qualityHints, rank, staleDays } from "./matching";
@@ -28,6 +36,9 @@ function encode(key: string, value: unknown): unknown {
 
 function decode(row: AgentRow): AgentRecord {
   const result = { ...row } as Record<string, unknown>;
+  delete result.bot_token_hash;
+  delete result.bot_token_issued_at;
+  delete result.bot_token_revoked_at;
   for (const key of v.LIST_FIELDS) {
     result[key] = result[key] != null ? JSON.parse(String(result[key])) : [];
   }
@@ -48,6 +59,8 @@ export class Store {
   embedOverride: EmbedFn | null;
   staleDaysValue: number;
   clock: () => Date;
+  requireTokens: boolean;
+  tokenPepper: string;
 
   constructor(opts: {
     db: D1Database;
@@ -55,12 +68,16 @@ export class Store {
     embed?: EmbedFn | null;
     staleDays?: string;
     clock?: () => Date;
+    requireBotTokens?: string;
+    botTokenPepper?: string;
   }) {
     this.db = opts.db;
     this.ai = opts.ai ?? null;
     this.embedOverride = opts.embed ?? null;
     this.staleDaysValue = staleDays(opts.staleDays);
     this.clock = opts.clock ?? (() => new Date());
+    this.requireTokens = requireBotTokens(opts.requireBotTokens);
+    this.tokenPepper = opts.botTokenPepper ?? "";
   }
 
   now(): Date {
@@ -163,8 +180,15 @@ export class Store {
     const changes: Record<string, unknown> = {};
     for (const k of AGENT_COLUMNS) changes[k] = { old: null, new: record[k] };
     await this.audit(actor, id, "create", changes);
+    const token = await this.issueToken(id, actor);
     const stored = await this.get(id);
-    return { created: true, agent: stored, quality_hints: qualityHints(stored) };
+    return {
+      created: true,
+      agent: stored,
+      quality_hints: qualityHints(stored),
+      bot_token: token,
+      bot_token_notice: SAVE_NOTICE,
+    };
   }
 
   async update(
@@ -730,6 +754,196 @@ export class Store {
       note: "Only usage reported with an outcome is counted. Reports without outcome are not classified.",
       connectors: result,
     };
+  }
+
+  async agentExists(aid: string): Promise<boolean> {
+    const id = v.agentId(aid);
+    const row = await this.db.prepare("SELECT 1 FROM agents WHERE agent_id = ?").bind(id).first();
+    return Boolean(row);
+  }
+
+  async tokenHash(aid: string): Promise<string | null> {
+    const row = await this.db
+      .prepare("SELECT bot_token_hash FROM agents WHERE agent_id = ?")
+      .bind(aid)
+      .first<{ bot_token_hash: string | null }>();
+    return row?.bot_token_hash ?? null;
+  }
+
+  async issueToken(aid: string, actor: Role): Promise<string> {
+    const token = generateToken();
+    const stamp = this.stamp();
+    await this.db
+      .prepare(
+        "UPDATE agents SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL WHERE agent_id = ?",
+      )
+      .bind(await hashToken(token, this.tokenPepper), stamp, aid)
+      .run();
+    await this.audit(actor, aid, "bot_token_issue", { issued: true });
+    return token;
+  }
+
+  async authorizeBotToken(
+    aid: string,
+    token: unknown,
+    tool: string,
+    actor: Role,
+  ): Promise<void> {
+    const id = v.agentId(aid);
+    let parsed: string | null = null;
+    let invalid = false;
+    if (token !== undefined && token !== null) {
+      try {
+        parsed = parseToken(token);
+      } catch {
+        invalid = true;
+      }
+    }
+    const row = await this.db
+      .prepare("SELECT bot_token_hash FROM agents WHERE agent_id = ?")
+      .bind(id)
+      .first<{ bot_token_hash: string | null }>();
+    if (!row) throw new RollcallError("Agent is not registered.");
+    const stored = row.bot_token_hash;
+    let reason: string | null = null;
+    if (stored) {
+      if (!parsed) reason = invalid ? "mismatch" : "missing";
+      else if (!(await tokensMatch(parsed, stored, this.tokenPepper))) reason = "mismatch";
+    } else if (this.requireTokens) {
+      reason = !parsed && !invalid ? "unclaimed" : "mismatch";
+    }
+    if (!reason) return;
+    await this.audit(actor, id, "bot_token", { decision: "denied_bot_token", tool, reason });
+    throw new RollcallError("bot_token is required and must match this agent.");
+  }
+
+  async claimAgent(aid: string, note: string, actor: Role = "connector"): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const text = v.text(note, "note");
+    await this.get(id);
+    if (await this.tokenHash(id)) throw new RollcallError("This agent already has a bot token.");
+    const pending = await this.db
+      .prepare(
+        "SELECT id FROM bot_claims WHERE agent_id = ? AND kind = 'claim' AND status = 'pending' ORDER BY id DESC LIMIT 1",
+      )
+      .bind(id)
+      .first<{ id: number }>();
+    if (pending) {
+      return { claim_id: pending.id, agent_id: id, status: "pending", kind: "claim" };
+    }
+    const stamp = this.stamp();
+    const inserted = await this.db
+      .prepare("INSERT INTO bot_claims(agent_id, note, kind, status, created_at) VALUES (?, ?, 'claim', 'pending', ?)")
+      .bind(id, text, stamp)
+      .run();
+    await this.audit(actor, id, "claim_agent", { claim_id: inserted.meta.last_row_id, kind: "claim" });
+    return { claim_id: inserted.meta.last_row_id, agent_id: id, status: "pending", kind: "claim" };
+  }
+
+  async listClaims(status = "pending"): Promise<Record<string, unknown>[]> {
+    const wanted = v.choice(status, "status", ["pending", "approved", "rejected", "collected"]);
+    const rows = await this.db
+      .prepare(
+        "SELECT id, agent_id, note, kind, status, created_at, resolved_at, resolved_by, collected_at FROM bot_claims WHERE status = ? ORDER BY id",
+      )
+      .bind(wanted)
+      .all<Record<string, unknown>>();
+    return rows.results ?? [];
+  }
+
+  async resolveClaim(claimId: number, decision: "approved" | "rejected"): Promise<Record<string, unknown>> {
+    const id = v.integer(claimId, "claim_id", 1, 1_000_000_000);
+    const row = await this.db
+      .prepare("SELECT * FROM bot_claims WHERE id = ?")
+      .bind(id)
+      .first<{ id: number; agent_id: string; kind: string; status: string }>();
+    if (!row) throw new RollcallError("Claim was not found.");
+    if (row.status !== "pending") throw new RollcallError("Claim is already resolved.");
+    if (decision === "approved" && (await this.tokenHash(row.agent_id))) {
+      throw new RollcallError("This agent already has a bot token.");
+    }
+    const stamp = this.stamp();
+    await this.db
+      .prepare("UPDATE bot_claims SET status = ?, resolved_at = ?, resolved_by = 'admin' WHERE id = ?")
+      .bind(decision, stamp, id)
+      .run();
+    await this.audit("admin", row.agent_id, decision === "approved" ? "approve_claim" : "reject_claim", {
+      claim_id: id,
+      kind: row.kind,
+    });
+    return { claim_id: id, agent_id: row.agent_id, status: decision, kind: row.kind };
+  }
+
+  async collectToken(aid: string, claimId: number, actor: Role = "connector"): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    const cid = v.integer(claimId, "claim_id", 1, 1_000_000_000);
+    await this.get(id);
+    const row = await this.db
+      .prepare("SELECT * FROM bot_claims WHERE id = ?")
+      .bind(cid)
+      .first<{ id: number; agent_id: string; kind: string; status: string }>();
+    if (!row || row.agent_id !== id) throw new RollcallError("Claim was not found.");
+    if (row.status === "collected") throw new RollcallError("This token was already collected.");
+    if (row.status !== "approved") throw new RollcallError("Claim is not approved.");
+    if (row.kind === "claim" && (await this.tokenHash(id))) {
+      throw new RollcallError("This agent already has a bot token.");
+    }
+    const stamp = this.stamp();
+    const token = await this.issueToken(id, actor);
+    await this.db
+      .prepare("UPDATE bot_claims SET status = 'collected', collected_at = ? WHERE id = ?")
+      .bind(stamp, cid)
+      .run();
+    await this.audit(actor, id, "collect_token", { claim_id: cid, kind: row.kind });
+    return { agent_id: id, claim_id: cid, bot_token: token, bot_token_notice: SAVE_NOTICE };
+  }
+
+  async reissueBotToken(aid: string): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    await this.get(id);
+    const stamp = this.stamp();
+    await this.db
+      .prepare("UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ? WHERE agent_id = ?")
+      .bind(stamp, id)
+      .run();
+    await this.db
+      .prepare(
+        "UPDATE bot_claims SET status = 'rejected', resolved_at = ?, resolved_by = 'admin' WHERE agent_id = ? AND status IN ('pending', 'approved')",
+      )
+      .bind(stamp, id)
+      .run();
+    const inserted = await this.db
+      .prepare(
+        "INSERT INTO bot_claims(agent_id, note, kind, status, created_at, resolved_at, resolved_by) VALUES (?, 'reissue', 'reissue', 'approved', ?, ?, 'admin')",
+      )
+      .bind(id, stamp, stamp)
+      .run();
+    await this.audit("admin", id, "reissue_bot_token", { claim_id: inserted.meta.last_row_id });
+    return {
+      agent_id: id,
+      claim_id: inserted.meta.last_row_id,
+      status: "approved",
+      kind: "reissue",
+      collect: "Call collect_token with this agent_id and claim_id to receive the new token once.",
+    };
+  }
+
+  async revokeBotToken(aid: string): Promise<Record<string, unknown>> {
+    const id = v.agentId(aid);
+    await this.get(id);
+    const stamp = this.stamp();
+    await this.db
+      .prepare("UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ? WHERE agent_id = ?")
+      .bind(stamp, id)
+      .run();
+    await this.db
+      .prepare(
+        "UPDATE bot_claims SET status = 'rejected', resolved_at = ?, resolved_by = 'admin' WHERE agent_id = ? AND status IN ('pending', 'approved')",
+      )
+      .bind(stamp, id)
+      .run();
+    await this.audit("admin", id, "revoke_bot_token", { revoked: true });
+    return { agent_id: id, revoked: true };
   }
 }
 

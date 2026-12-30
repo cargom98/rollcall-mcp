@@ -24,6 +24,8 @@ describe("agent and admin tools", () => {
     expect(created.isError).toBeFalsy();
     expect((created.data as { created: boolean; agent: { status: string } }).created).toBe(true);
     expect((created.data as { agent: { status: string } }).agent.status).toBe("pending");
+    const botToken = (created.data as { bot_token: string }).bot_token;
+    expect(botToken.startsWith("rc_bot_")).toBe(true);
 
     const pending = toolPayload(await callTool(CONNECTOR, "who_handles", { request: "Draft a LinkedIn post" }));
     expect((pending.data as { matches: unknown[] }).matches).toEqual([]);
@@ -37,7 +39,7 @@ describe("agent and admin tools", () => {
     expect(JSON.stringify(routed.data)).not.toContain("buffer");
     expect(JSON.stringify(routed.data)).not.toContain("Carlos LinkedIn");
 
-    const mine = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "linkedin" }));
+    const mine = toolPayload(await callTool(CONNECTOR, "get_my_record", { agent_id: "linkedin", bot_token: botToken }));
     expect((mine.data as { connectors: string[] }).connectors).toEqual(["buffer"]);
 
     const listed = toolPayload(await callTool(ADMIN, "list_agents", {}));
@@ -46,6 +48,7 @@ describe("agent and admin tools", () => {
     const usage = toolPayload(
       await callTool(CONNECTOR, "report_usage", {
         agent_id: "linkedin",
+        bot_token: botToken,
         connector: "buffer",
         tool: "create_draft",
         outcome: "ok",

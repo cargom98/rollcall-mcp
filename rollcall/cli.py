@@ -51,6 +51,16 @@ def parser() -> argparse.ArgumentParser:
     )
     revoke = key_sub.add_parser("revoke", help="Revoke a key by label.")
     revoke.add_argument("--label", required=True)
+    token = sub.add_parser("token", help="Reissue or revoke a bot identity token.")
+    token.add_argument("action", choices=("reissue", "revoke"))
+    token.add_argument("agent_id")
+    claims = sub.add_parser("claims", help="List or resolve bot-token claims.")
+    claims.add_argument("action", choices=("list", "approve", "reject"))
+    claims.add_argument("claim_id", nargs="?", type=int, help="Claim id for approve or reject.")
+    claims.add_argument(
+        "--status", choices=("pending", "approved", "rejected", "collected"), default="pending",
+        help="Status filter when listing. Default: pending.",
+    )
     return p
 
 
@@ -124,6 +134,35 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Approved change {result['change_id']} for {result['agent']['agent_id']}.")
                 else:
                     print(f"Rejected change {result['change_id']} for {result['agent_id']}.")
+        elif args.command == "token":
+            if args.action == "reissue":
+                result = store.reissue_bot_token(args.agent_id)
+                print(
+                    f"Reissued token for {result['agent_id']}. "
+                    f"Claim {result['claim_id']} is ready for collect_token."
+                )
+            else:
+                store.revoke_bot_token(args.agent_id)
+                print(f"Revoked bot token for {args.agent_id}.")
+        elif args.command == "claims":
+            if args.action == "list":
+                if args.claim_id is not None:
+                    raise RollcallError("List claims without a claim id, or pass approve or reject.")
+                items = store.list_claims(args.status)
+                if not items:
+                    print("No pending claims." if args.status == "pending" else "No matching claims.")
+                else:
+                    print("ID\tAGENT_ID\tKIND\tSTATUS\tCREATED_AT")
+                    for item in items:
+                        print("\t".join(str(item[k]) for k in (
+                            "id", "agent_id", "kind", "status", "created_at",
+                        )))
+            else:
+                if args.claim_id is None:
+                    raise RollcallError("Provide a claim id.")
+                decision = "approved" if args.action == "approve" else "rejected"
+                result = store.resolve_claim(args.claim_id, decision)
+                print(f"{decision.capitalize()} claim {result['claim_id']} for {result['agent_id']}.")
         return 0
     except RollcallError as exc:
         print(f"rollcall: {exc}", file=sys.stderr)

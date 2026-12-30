@@ -67,6 +67,8 @@ tables = [
     ("usage_outcomes", "SELECT * FROM usage_outcomes"),
     ("route_feedback", "SELECT * FROM route_feedback"),
     ("embedding_cache", "SELECT model, content_hash, vector, created_at FROM embedding_cache"),
+    ("pending_agent_changes", "SELECT * FROM pending_agent_changes"),
+    ("bot_claims", "SELECT * FROM bot_claims"),
 ]
 # embedding vectors in the local DB are float32 blobs; D1 stores JSON arrays.
 import array, base64
