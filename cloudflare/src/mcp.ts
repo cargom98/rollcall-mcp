@@ -332,6 +332,12 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     { days: z.number().int().optional() },
     (args) => store.connectorHealth(args.days ?? 7),
   );
+  add(
+    "digest",
+    "Return a compact weekly health digest: newly stale bots, connector errors, routing misses, pending work, and active bots without a token.",
+    { since: z.number().int().optional() },
+    (args) => store.digest(args.since ?? 7),
+  );
 
   add(
     "list_pending_changes",

@@ -15,6 +15,7 @@ declare namespace Cloudflare {
     ADMIN_KEY_AGENT_ID?: string;
     ADMIN_READ_KEY_AGENT_ID?: string;
     REQUIRE_BOT_TOKENS?: string;
+    ENABLE_DIGEST_CRON?: string;
     BOT_TOKEN_PEPPER?: string;
     GITHUB_AUTHORIZE_URL?: string;
     GITHUB_TOKEN_URL?: string;
@@ -31,6 +32,7 @@ interface Env {
   ADMIN_KEY_AGENT_ID?: string;
   ADMIN_READ_KEY_AGENT_ID?: string;
   REQUIRE_BOT_TOKENS?: string;
+  ENABLE_DIGEST_CRON?: string;
   BOT_TOKEN_PEPPER?: string;
   GITHUB_AUTHORIZE_URL?: string;
   GITHUB_TOKEN_URL?: string;

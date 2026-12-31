@@ -76,7 +76,7 @@ Admin keys are created from the owner's shell. The create command prints the key
 ./venv/bin/rollcall admin-key revoke --label inventory-reader
 ```
 
-- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`
+- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`, `digest`
 - **manage**: all agent tools, all read tools, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, and `revoke_bot_token`
 
 Labels stay reserved after revocation. Use a new label for a replacement key. Copy the printed key into the admin connector config. Do not commit it.
@@ -161,9 +161,13 @@ These commands need shell access to the database. They do not need an admin key.
 ./venv/bin/rollcall claims reject <claim_id>
 ./venv/bin/rollcall token reissue <agent_id>
 ./venv/bin/rollcall token revoke <agent_id>
+./venv/bin/rollcall digest
+./venv/bin/rollcall digest --since 7 --format text
 ```
 
 `list --status` accepts `pending`, `active`, `rejected`, or `retired`. Exports go to stdout and contain the full inventory. Save them only to a private location, for example with `umask 077`.
+
+`rollcall digest` is the owner CLI for the same admin `digest` tool. It defaults to a 7-day window and JSON output with a short `summary` sentence a scheduled bot can relay. Use `--format text` to print only that sentence. The agent role cannot call `digest`.
 
 After a bot is active, agent `register_agent` and `update_agent` queue a pending change instead of applying it. `rollcall pending` lists those changes. Approve or reject them from the owner CLI or with a manage admin key. Heartbeats and usage reports still apply immediately. Local stdio has no rate limiting.
 

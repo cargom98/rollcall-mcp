@@ -1396,6 +1396,150 @@ class Store(AdminKeys):
             "connectors": result,
         }
 
+    def digest(self, since: int = 7) -> dict[str, Any]:
+        """Compact admin health summary for a scheduled relay."""
+        since = v.integer(since, "since", 1, v.MAX_DAYS)
+        now = self.now()
+        cutoff_dt = now - timedelta(days=since)
+        cutoff = cutoff_dt.isoformat(timespec="microseconds")
+        stale_window = stale_days()
+        newly_stale = []
+        for agent in self.stale_agents(stale_window)["agents"]:
+            reasons = []
+            heartbeat = datetime.fromisoformat(agent["last_heartbeat"])
+            if "stale_heartbeat" in agent["reasons"]:
+                became_stale = heartbeat + timedelta(days=stale_window)
+                if became_stale >= cutoff_dt:
+                    reasons.append("stale_heartbeat")
+            if "review_overdue" in agent["reasons"]:
+                review = datetime.fromisoformat(agent["review_by"]).date()
+                if review >= cutoff_dt.date():
+                    reasons.append("review_overdue")
+            if reasons:
+                newly_stale.append({
+                    "agent_id": agent["agent_id"],
+                    "name": agent["name"],
+                    "status": agent["status"],
+                    "last_heartbeat": agent["last_heartbeat"],
+                    "review_by": agent["review_by"],
+                    "reasons": reasons,
+                    "suggested_action": agent["suggested_action"],
+                })
+
+        connectors_in_error = [
+            {
+                "connector": item["connector"],
+                "status": item["status"],
+                "ok": item["ok"],
+                "errors": item["errors"],
+                "error_kinds": item["error_kinds"],
+                "affected_bots": [
+                    {"agent_id": bot["agent_id"], "name": bot["name"]}
+                    for bot in item["affected_bots"]
+                ],
+            }
+            for item in self.connector_health(since)["connectors"]
+            if item["errors"]
+        ]
+
+        miss_bots = self.routing_misses(since)["bots"]
+        routing_misses = [
+            {
+                "agent_id": bot["agent_id"],
+                "name": bot["name"],
+                "not_mine_count": bot["not_mine_count"],
+                "sample_requests": [row["request"] for row in bot["requests"][:3]],
+                "hint": bot["hint"],
+            }
+            for bot in miss_bots[:5]
+        ]
+
+        pending_approvals = [
+            {
+                "agent_id": agent["agent_id"],
+                "name": agent["name"],
+                "section": agent["section"],
+                "registered_at": agent["registered_at"],
+            }
+            for agent in self.list_agents(status="pending")
+        ]
+        pending_changes = [
+            {
+                "change_id": item["id"],
+                "agent_id": item["agent_id"],
+                "created_at": item["created_at"],
+            }
+            for item in self.list_pending_changes("pending")
+        ]
+        pending_claims = [
+            {
+                "claim_id": item["id"],
+                "agent_id": item["agent_id"],
+                "kind": item["kind"],
+                "verification_code": item["verification_code"],
+                "created_at": item["created_at"],
+            }
+            for item in self.list_claims("pending")
+        ]
+        with self.transaction() as conn:
+            missing_tokens = [
+                dict(row) for row in conn.execute(
+                    """
+                    SELECT agent_id, name, owner, section
+                    FROM agents
+                    WHERE status = 'active'
+                      AND (bot_token_hash IS NULL OR bot_token_hash = '')
+                    ORDER BY section, name, agent_id
+                    """
+                )
+            ]
+
+        counts = {
+            "newly_stale_agents": len(newly_stale),
+            "connectors_in_error": len(connectors_in_error),
+            "routing_miss_bots": len(miss_bots),
+            "pending_approvals": len(pending_approvals),
+            "pending_changes": len(pending_changes),
+            "pending_claims": len(pending_claims),
+            "active_without_token": len(missing_tokens),
+        }
+        return {
+            "generated_at": self.stamp(),
+            "since_days": since,
+            "since": cutoff,
+            "stale_days": stale_window,
+            "counts": counts,
+            "newly_stale_agents": newly_stale[:20],
+            "connectors_in_error": connectors_in_error[:20],
+            "routing_misses": routing_misses,
+            "pending_approvals": pending_approvals[:20],
+            "pending_changes": pending_changes[:20],
+            "pending_claims": pending_claims[:20],
+            "active_without_token": missing_tokens[:20],
+            "summary": digest_summary(since, counts),
+        }
+
+
+def digest_summary(since: int, counts: dict[str, int]) -> str:
+    parts = [
+        (counts["newly_stale_agents"], "newly stale bot", "newly stale bots"),
+        (counts["connectors_in_error"], "connector in error", "connectors in error"),
+        (counts["routing_miss_bots"], "routing-miss bot", "routing-miss bots"),
+        (counts["pending_approvals"], "pending approval", "pending approvals"),
+        (counts["pending_changes"], "pending change", "pending changes"),
+        (counts["pending_claims"], "pending claim", "pending claims"),
+        (counts["active_without_token"], "active bot without a token", "active bots without a token"),
+    ]
+    items = [
+        f"{count} {singular if count == 1 else plural}"
+        for count, singular, plural in parts
+        if count
+    ]
+    prefix = f"Rollcall digest for the last {since} day{'s' if since != 1 else ''}"
+    if not items:
+        return f"{prefix}: nothing needs attention."
+    return f"{prefix}: " + ", ".join(items) + "."
+
 
 def _cell(value: Any) -> str:
     if isinstance(value, bool):

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Admin `digest` tool (read scope) and owner CLI `rollcall digest` on the local Python server and the Cloudflare Worker. One call returns newly stale agents, connectors in error, top routing misses, pending approvals, pending profile changes, pending bot-token claims, and active agents without a bot token. Optional `since` window defaults to 7 days. Output is structured JSON plus a short `summary` sentence.
+- Optional Cloudflare Cron Trigger for the digest, disabled by default (`ENABLE_DIGEST_CRON=false`, no cron in `wrangler.jsonc`).
+
+### Changed
+- Agent tools/list stays 9. Admin read is 12. Admin manage is 30.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

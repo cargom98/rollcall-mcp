@@ -27,6 +27,7 @@ export const ADMIN_READ_TOOLS = [
   "connector_health",
   "list_pending_changes",
   "list_claims",
+  "digest",
 ] as const;
 
 export const ADMIN_MANAGE_TOOLS = [

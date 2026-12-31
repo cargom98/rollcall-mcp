@@ -96,6 +96,13 @@ Admin review:
 
 - `list_pending_changes` (`admin:read` and `admin:manage`)
 - `approve_pending_change` / `reject_pending_change` (`admin:manage` only)
+- `digest` (`admin:read` and `admin:manage`) returns one compact weekly summary. Agent credentials cannot call it.
+
+## Weekly digest
+
+`digest` reuses `stale_agents`, `connector_health`, and `routing_misses`, then adds pending approvals, pending profile changes, pending bot-token claims, and active agents without a token. Optional `since` is a day window (default 7). Newly stale means the heartbeat or review date crossed the stale threshold inside that window. The result is structured JSON plus a short `summary` sentence.
+
+A Cloudflare Cron Trigger is optional and disabled by default: `wrangler.jsonc` has no `triggers.crons`, and `ENABLE_DIGEST_CRON` is `"false"`. The scheduled handler logs only the summary sentence when both are enabled. This repository change does not deploy the Worker.
 
 Approving applies the proposed fields as `admin` and records `approve_change` in the audit log.
 
@@ -123,7 +130,7 @@ Every tool call writes an `audit_log` row with actor role, tool name, and `allow
 
 | Path | What it implements |
 | --- | --- |
-| `cloudflare/src/index.ts` | Rate limit, then OAuth provider |
+| `cloudflare/src/index.ts` | Rate limit, then OAuth provider. Optional digest cron stays off unless `ENABLE_DIGEST_CRON=true` and a cron trigger is added. |
 | `cloudflare/src/oauth.ts` | Provider config, consent page, MCP API handler |
 | `cloudflare/src/owner.ts` | GitHub login allowlist, or Access JWT when `OWNER_AUTH_MODE=access` |
 | `cloudflare/src/auth.ts` | Scopes, tool lists, static-key mapping |
