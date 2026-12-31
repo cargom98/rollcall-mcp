@@ -27,6 +27,8 @@ export const ADMIN_READ_TOOLS = [
   "connector_health",
   "list_pending_changes",
   "list_claims",
+  "check_new_agent",
+  "digest",
   "token_hygiene",
 ] as const;
 

@@ -16,6 +16,9 @@ export async function handleMcp(
     requireBotTokens: env.REQUIRE_BOT_TOKENS,
     botTokenPepper: env.BOT_TOKEN_PEPPER,
     botTokenTtlDays: env.BOT_TOKEN_TTL_DAYS,
+    checkMergeOverlap: env.ROLLCALL_CHECK_MERGE_OVERLAP,
+    checkExtendOverlap: env.ROLLCALL_CHECK_EXTEND_OVERLAP,
+    checkExtendMatch: env.ROLLCALL_CHECK_EXTEND_MATCH,
   });
   const handler = createMcpHandler(() => createServer(store, auth.scope, auth, env), {
     authContext: { props: auth },

@@ -1,6 +1,6 @@
 # Cloudflare architecture
 
-This page describes the remote MCP Worker in `cloudflare/` as implemented in 0.4.1. Deploy steps are in [Cloudflare deploy](cloudflare-deploy.md). Auth and GitHub OAuth are in [Cloudflare OAuth and GitHub](cloudflare-oauth-github.md). Cost estimates are in [Cloudflare costs](cloudflare-costs.md).
+This page describes the remote MCP Worker in `cloudflare/` as implemented in 0.4.1. Deploy steps are in [Cloudflare deploy](cloudflare-deploy.md). Auth and GitHub OAuth are in [Cloudflare OAuth and GitHub](cloudflare-oauth-github.md). Cost estimates are in [Cloudflare costs](cloudflare-costs.md). Per-bot tokens are in [Bot identity](bot-identity.md).
 
 The local Python stdio server is a separate process model. The Worker reuses the same inventory fields, hybrid routing blend, and tool names, and adds remote auth, D1, KV, and Workers AI.
 
@@ -41,6 +41,10 @@ flowchart LR
 
 Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall", transport: "mcp-streamable-http" }`.
 
+The read-only admin dashboard is `GET /admin`. It is not an MCP tool. The Worker requires the GitHub owner session or an admin Bearer token, and it refuses the agent role. Access Bypass on `workers.dev` does not open this page.
+
+`GET /export/routing-misses` is an admin-only read of confirmed routing misses for `rollcall eval --import-misses`. It requires an `admin:read` or `admin:manage` Bearer token (OAuth or a static admin key). Agent credentials receive HTTP 403. Optional `days` defaults to 3650. The JSON body matches the `confirmed` list on `routing_misses`.
+
 ## Request path
 
 1. `enforceRateLimit` reads `Authorization`. No Bearer token uses the unauthenticated IP limiter (20 requests / 60 seconds). A Bearer token uses the IP limiter and the credential-hash limiter (300 / 60 seconds each).
@@ -48,8 +52,10 @@ Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall
 3. Unauthenticated `/mcp` returns 401 with `WWW-Authenticate` that points at `/.well-known/oauth-protected-resource`. The advertised resource is `{origin}/mcp`.
 4. A valid OAuth access token, or a static key while `ALLOW_STATIC_KEYS` is not `false`, becomes a scope: `agent`, `admin:read`, or `admin:manage`.
 5. `handleMcp` builds a D1 `Store` and an MCP server that registers only the tools for that scope.
+6. `GET /admin` is handled outside `/mcp`. Unauthenticated browsers start GitHub owner login. Admin Bearer tokens (`admin:read` or `admin:manage`) can fetch the HTML. Agent tokens receive 403.
+7. `GET /export/routing-misses` is handled outside `/mcp`. It still requires an admin credential and never returns data to the agent role.
 
-The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See Bot identity in the README.
+The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See [Bot identity](bot-identity.md).
 
 ## D1 schema and migrations
 
@@ -94,16 +100,25 @@ If Workers AI is unavailable, matching falls back to BM25 and the response inclu
 
 After a bot is `active`, an agent-scope `register_agent` or `update_agent` does not change the live row. The Worker writes a pending change with old and new values. A newer agent edit marks the previous pending row `superseded`. `heartbeat` and `report_usage` still apply immediately. Pending, rejected, and retired records can still be updated by the agent role. Agent calls cannot change `status`.
 
+`check_new_agent` (`admin:read` and `admin:manage`) is a read-only pre-creation check. It reuses the hybrid ranker and the overlap formula, includes pending bots, and recommends create, extend, or merge. Thresholds come from `ROLLCALL_CHECK_MERGE_OVERLAP`, `ROLLCALL_CHECK_EXTEND_OVERLAP`, and `ROLLCALL_CHECK_EXTEND_MATCH`, or from the call arguments. The agent scope cannot list or call it.
+
 Admin review:
 
 - `list_pending_changes` (`admin:read` and `admin:manage`)
 - `approve_pending_change` / `reject_pending_change` (`admin:manage` only)
+- `digest` (`admin:read` and `admin:manage`) returns one compact weekly summary. Agent credentials cannot call it.
+
+## Weekly digest
+
+`digest` reuses `stale_agents`, `connector_health`, and `routing_misses`, then adds pending approvals, pending profile changes, pending bot-token claims, and active agents without a token. Optional `since` is a day window (default 7). Newly stale means the heartbeat or review date crossed the stale threshold inside that window. The result is structured JSON plus a short `summary` sentence.
+
+A Cloudflare Cron Trigger is optional and disabled by default: `wrangler.jsonc` has no `triggers.crons`, and `ENABLE_DIGEST_CRON` is `"false"`. The scheduled handler logs only the summary sentence when both are enabled. This repository change does not deploy the Worker.
 
 Approving applies the proposed fields as `admin` and records `approve_change` in the audit log.
 
 ## Bot identity
 
-The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. A successful check updates `bot_token_last_used_at` at most about once an hour per token. `token_hygiene` lists tokens by last use and active agents that still have no token. `retire_agent` revokes the token and rejects uncollected claims. `BOT_TOKEN_TTL_DAYS` defaults to 0 (no expiry). Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
+The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. A successful check updates `bot_token_last_used_at` at most about once an hour per token. `token_hygiene` lists tokens by last use and active agents that still have no token. `retire_agent` revokes the token and rejects uncollected claims. `BOT_TOKEN_TTL_DAYS` defaults to 0 (no expiry). Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See [Bot identity](bot-identity.md).
 
 ## Rate limiting
 
@@ -125,7 +140,7 @@ Every tool call writes an `audit_log` row with actor role, tool name, and `allow
 
 | Path | What it implements |
 | --- | --- |
-| `cloudflare/src/index.ts` | Rate limit, then OAuth provider |
+| `cloudflare/src/index.ts` | Rate limit, then OAuth provider. Optional digest cron stays off unless `ENABLE_DIGEST_CRON=true` and a cron trigger is added. |
 | `cloudflare/src/oauth.ts` | Provider config, consent page, MCP API handler |
 | `cloudflare/src/owner.ts` | GitHub login allowlist, or Access JWT when `OWNER_AUTH_MODE=access` |
 | `cloudflare/src/auth.ts` | Scopes, tool lists, static-key mapping |

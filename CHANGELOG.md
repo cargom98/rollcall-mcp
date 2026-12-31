@@ -7,11 +7,21 @@
 - Admin read tool `token_hygiene(days=30)` lists tokens by last use, flags tokens unused for N days, and lists active agents that still have no token as a readiness check before `REQUIRE_BOT_TOKENS=true`.
 - Optional `BOT_TOKEN_TTL_DAYS` (default 0, expiry off). New tokens issued while it is set receive `bot_token_expires_at`. Existing tokens stay valid until reissued.
 - SQLite upgrade adds the new columns on open. D1 migration `0005_token_hygiene.sql`.
+- Read-only admin dashboard at Worker `GET /admin`, gated by the GitHub owner session or an `admin:read` / `admin:manage` Bearer token. Agent credentials receive 403. The page shows agents by section and owner, token state without token values, overlap clusters, blast radius per connector, and access vs use, with a strict Content-Security-Policy.
+- Local owner CLI `rollcall dashboard --out file.html`, which writes the same view from the SQLite inventory.
+- `rollcall eval --import-misses` writes confirmed routing misses to `evals/routing.candidates.yaml` for owner review. A miss is confirmed when one bot marked the request `not_mine` and exactly one other bot marked it `mine`. Duplicates against `evals/routing.yaml` and the candidates file are skipped. Import never edits `routing.yaml`.
+- `rollcall eval --promote-candidates` appends reviewed cases whose `expected` value matches a fixture name. Unmapped live bot names stay in the candidates file.
+- Admin `routing_misses` now includes a `confirmed` list. Cloudflare also serves admin-only `GET /export/routing-misses` for the same payload. The owner CLI can import from the local SQLite database, a saved JSON export, or that Worker path.
+- Imported request text has token- or key-like spans replaced with `[redacted]`. The hybrid regression gate (top-1 >= 0.933) still runs on `evals/routing.yaml`.
+- Admin `digest` tool (read scope) and owner CLI `rollcall digest` on the local Python server and the Cloudflare Worker. One call returns newly stale agents, connectors in error, top routing misses, pending approvals, pending profile changes, pending bot-token claims, and active agents without a bot token. Optional `since` window defaults to 7 days. Output is structured JSON plus a short `summary` sentence.
+- Optional Cloudflare Cron Trigger for the digest, disabled by default (`ENABLE_DIGEST_CRON=false`, no cron in `wrangler.jsonc`).
+- Admin read tool `check_new_agent` on the local server and the Cloudflare Worker. It takes a proposed name and description, optional handles and does_not_handle lists, and returns ranked existing active and pending bots, who_handles match scores, find_overlaps scores, and a create, extend, or merge recommendation. It does not write inventory rows.
+- Configurable recommendation thresholds: `ROLLCALL_CHECK_MERGE_OVERLAP` (default 0.50), `ROLLCALL_CHECK_EXTEND_OVERLAP` (default 0.35), and `ROLLCALL_CHECK_EXTEND_MATCH` (default: the who_handles strong threshold). Call arguments `merge_threshold`, `extend_threshold`, and `match_threshold` override those defaults.
 
 ### Changed
 - `retire_agent` revokes the bot token and rejects pending claims plus approved claims that have not been collected. Retired agents cannot collect a token.
 - Opening an existing database, or applying `0005`, also closes leftover tokens and uncollected claims on agents that are already retired.
-- Admin read is 12 tools. Admin manage is 30.
+- Agent tools/list stays 9. Admin read is 14. Admin manage is 32.
 
 ## 0.6.0 (2026-12-30)
 
