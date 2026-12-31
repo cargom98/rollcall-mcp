@@ -5,9 +5,11 @@
 ### Added
 - Admin `digest` tool (read scope) and owner CLI `rollcall digest` on the local Python server and the Cloudflare Worker. One call returns newly stale agents, connectors in error, top routing misses, pending approvals, pending profile changes, pending bot-token claims, and active agents without a bot token. Optional `since` window defaults to 7 days. Output is structured JSON plus a short `summary` sentence.
 - Optional Cloudflare Cron Trigger for the digest, disabled by default (`ENABLE_DIGEST_CRON=false`, no cron in `wrangler.jsonc`).
+- Admin read tool `check_new_agent` on the local server and the Cloudflare Worker. It takes a proposed name and description, optional handles and does_not_handle lists, and returns ranked existing active and pending bots, who_handles match scores, find_overlaps scores, and a create, extend, or merge recommendation. It does not write inventory rows.
+- Configurable recommendation thresholds: `ROLLCALL_CHECK_MERGE_OVERLAP` (default 0.50), `ROLLCALL_CHECK_EXTEND_OVERLAP` (default 0.35), and `ROLLCALL_CHECK_EXTEND_MATCH` (default: the who_handles strong threshold). Call arguments `merge_threshold`, `extend_threshold`, and `match_threshold` override those defaults.
 
 ### Changed
-- Agent tools/list stays 9. Admin read is 12. Admin manage is 30.
+- Agent tools/list stays 9. Admin read is 13. Admin manage is 31.
 
 ## 0.6.0 (2026-12-30)
 

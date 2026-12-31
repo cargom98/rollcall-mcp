@@ -19,6 +19,7 @@ from . import bot_tokens
 from . import validation as v
 from . import embeddings
 from .matching import quality_hints, rank, stale_days
+from . import precheck
 from .similarity import blast, blast_weights, overlaps, route
 from .validation import RollcallError
 
@@ -1164,6 +1165,75 @@ class Store(AdminKeys):
             agents, request, store=self, feedback=feedback, health=health,
             now=self.now(), mode=mode,
         )
+
+    def check_new_agent(
+        self,
+        name: str,
+        description: str,
+        handles: list[str] | None = None,
+        does_not_handle: list[str] | None = None,
+        merge_threshold: float | None = None,
+        extend_threshold: float | None = None,
+        match_threshold: float | None = None,
+    ) -> dict[str, Any]:
+        """Read-only pre-creation check. Does not register or update any agent."""
+        proposal = precheck.parse_proposal(
+            name, description, handles, does_not_handle,
+            merge_threshold, extend_threshold, match_threshold,
+        )
+        request = precheck.ranking_request(proposal)
+        with self.transaction() as conn:
+            agents = self._all(conn)
+            feedback = self._feedback(conn)
+            health = self._health(conn)
+        records = {a["agent_id"]: a for a in agents if a["status"] in ("active", "pending")}
+        ranked = rank(
+            precheck.ranking_candidates(agents), request, store=self,
+            feedback=feedback, health=health, now=self.now(),
+        )
+        overlap_by_id = precheck.overlap_against_proposed(agents, proposal)
+        extra = []
+        ranked_ids = {m["agent_id"] for m in ranked["matches"]}
+        for aid, overlap in overlap_by_id.items():
+            if aid in ranked_ids or overlap["score"] < proposal["extend_overlap"]:
+                continue
+            one = rank(
+                precheck.ranking_candidates([records[aid]]), request, store=self,
+                feedback=feedback, health=health, now=self.now(),
+            )
+            extra.extend(one["matches"])
+        matches = precheck.assemble_matches(
+            ranked["matches"], extra, records, overlap_by_id, proposal["extend_overlap"],
+        )
+        matching = ranked["matching"]
+        extend_match = precheck.resolve_match_threshold(proposal["extend_match"], matching)
+        decision = precheck.recommend(
+            matches,
+            merge_overlap=proposal["merge_overlap"],
+            extend_overlap=proposal["extend_overlap"],
+            extend_match=extend_match,
+        )
+        result = {
+            "proposed": {
+                "name": proposal["name"],
+                "description": proposal["description"],
+                "handles": proposal["handles"],
+                "does_not_handle": proposal["does_not_handle"],
+            },
+            "matching": matching,
+            "match_formula": precheck.MATCH_FORMULA,
+            "overlap_formula": precheck.OVERLAP_FORMULA,
+            "thresholds": {
+                "merge_overlap": proposal["merge_overlap"],
+                "extend_overlap": proposal["extend_overlap"],
+                "extend_match": extend_match,
+            },
+            "matches": matches,
+            **decision,
+        }
+        if ranked.get("matching_note"):
+            result["matching_note"] = ranked["matching_note"]
+        return result
 
     def find_overlaps(self, threshold: float = 0.5) -> dict[str, Any]:
         if (

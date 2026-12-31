@@ -1,6 +1,6 @@
 # Cloudflare architecture
 
-This page describes the remote MCP Worker in `cloudflare/` as implemented in 0.4.1. Deploy steps are in [Cloudflare deploy](cloudflare-deploy.md). Auth and GitHub OAuth are in [Cloudflare OAuth and GitHub](cloudflare-oauth-github.md). Cost estimates are in [Cloudflare costs](cloudflare-costs.md).
+This page describes the remote MCP Worker in `cloudflare/` as implemented in 0.4.1. Deploy steps are in [Cloudflare deploy](cloudflare-deploy.md). Auth and GitHub OAuth are in [Cloudflare OAuth and GitHub](cloudflare-oauth-github.md). Cost estimates are in [Cloudflare costs](cloudflare-costs.md). Per-bot tokens are in [Bot identity](bot-identity.md).
 
 The local Python stdio server is a separate process model. The Worker reuses the same inventory fields, hybrid routing blend, and tool names, and adds remote auth, D1, KV, and Workers AI.
 
@@ -49,7 +49,7 @@ Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall
 4. A valid OAuth access token, or a static key while `ALLOW_STATIC_KEYS` is not `false`, becomes a scope: `agent`, `admin:read`, or `admin:manage`.
 5. `handleMcp` builds a D1 `Store` and an MCP server that registers only the tools for that scope.
 
-The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See Bot identity in the README.
+The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See [Bot identity](bot-identity.md).
 
 ## D1 schema and migrations
 
@@ -92,6 +92,8 @@ If Workers AI is unavailable, matching falls back to BM25 and the response inclu
 
 After a bot is `active`, an agent-scope `register_agent` or `update_agent` does not change the live row. The Worker writes a pending change with old and new values. A newer agent edit marks the previous pending row `superseded`. `heartbeat` and `report_usage` still apply immediately. Pending, rejected, and retired records can still be updated by the agent role. Agent calls cannot change `status`.
 
+`check_new_agent` (`admin:read` and `admin:manage`) is a read-only pre-creation check. It reuses the hybrid ranker and the overlap formula, includes pending bots, and recommends create, extend, or merge. Thresholds come from `ROLLCALL_CHECK_MERGE_OVERLAP`, `ROLLCALL_CHECK_EXTEND_OVERLAP`, and `ROLLCALL_CHECK_EXTEND_MATCH`, or from the call arguments. The agent scope cannot list or call it.
+
 Admin review:
 
 - `list_pending_changes` (`admin:read` and `admin:manage`)
@@ -108,7 +110,7 @@ Approving applies the proposed fields as `admin` and records `approve_change` in
 
 ## Bot identity
 
-The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
+The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See [Bot identity](bot-identity.md).
 
 ## Rate limiting
 

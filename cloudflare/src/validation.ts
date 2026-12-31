@@ -6,6 +6,7 @@ export const TEXT_LIMITS: Record<string, number> = {
   agent_id: 128,
   name: 120,
   purpose: 500,
+  description: 500,
   owner: 120,
   section: 60,
   connectors: 100,
@@ -20,6 +21,7 @@ export const TEXT_LIMITS: Record<string, number> = {
   example_requests: 300,
   keywords: 60,
   does_not_handle: 300,
+  handles: 300,
   error_kind: 120,
   outcome: 16,
   bot_token: 128,
@@ -50,6 +52,7 @@ export const ROUTING_LIMITS: Record<string, number> = {
   example_requests: 10,
   keywords: 30,
   does_not_handle: 10,
+  handles: 10,
 };
 
 export const PROFILE_FIELDS = [
@@ -120,6 +123,9 @@ const KNOWN_FIELDS = new Set([
   "days",
   "since",
   "threshold",
+  "merge_threshold",
+  "extend_threshold",
+  "match_threshold",
   "status",
   "format",
   "outcome",

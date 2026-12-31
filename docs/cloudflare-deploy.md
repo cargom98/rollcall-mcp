@@ -7,6 +7,7 @@ Read these with this page:
 - [Cloudflare architecture](cloudflare-architecture.md) — Worker, D1, KV, Workers AI, routing, approval lock, rate limits, audit log
 - [Cloudflare OAuth and GitHub](cloudflare-oauth-github.md) — scopes, static keys, GitHub OAuth app, distinct connector URLs
 - [Cloudflare costs](cloudflare-costs.md) — Free vs Paid estimates
+- [Bot identity](bot-identity.md) — per-bot tokens, claim flow, `REQUIRE_BOT_TOKENS`, rollout runbook
 
 Do not commit keys. `./deploy.sh` never prints them. Never put a real key, token, secret, Cloudflare account id, or personal `workers.dev` subdomain in the repository. Use placeholders such as `https://rollcall.<account>.workers.dev`, `<ACCOUNT_ID>`, and `$CLOUDFLARE_API_TOKEN`.
 
@@ -269,6 +270,6 @@ npx wrangler kv namespace delete --namespace-id <oauth-kv-id> --skip-confirmatio
 
 OAuth agent tokens and the migration connector key are not bound to one `agent_id`. The caller still supplies `agent_id`. After a record has a `bot_token`, writes and `get_my_record` need that token. A bot can still lie about its own purpose, connectors, and accounts. The assistant platform adds MCP connectors account-wide, so every bot can see every connector that platform holds.
 
-Apply D1 migrations `0003_bot_tokens.sql` and `0004_claim_secrets.sql` with the usual `wrangler d1 migrations apply`. For an existing fleet, set `REQUIRE_BOT_TOKENS=false`, have each bot `claim_agent`, confirm the verification code, approve, then `collect_token` with `claim_secret`, then set `REQUIRE_BOT_TOKENS=true`. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
+Apply D1 migrations `0003_bot_tokens.sql` and `0004_claim_secrets.sql` with the usual `wrangler d1 migrations apply`. For an existing fleet, set `REQUIRE_BOT_TOKENS=false` and run `./deploy.sh`, have each bot `claim_agent`, confirm the verification code, approve, then `collect_token` with `claim_secret`, then set `REQUIRE_BOT_TOKENS=true` and redeploy. `./deploy.sh` copies `REQUIRE_BOT_TOKENS` from the environment into gitignored `wrangler.local.jsonc` when it is set. The full claim flow and runbook are in [Bot identity](bot-identity.md). On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
 
 Mitigations are bot tokens, pending approval, the approval lock on active records, scoped admin tokens, short-lived OAuth tokens, rate limits, the audit log, and `access_vs_use`. Agent credentials cannot call admin tools. `who_handles` never returns connectors or accounts. Full inventory stays admin-only.

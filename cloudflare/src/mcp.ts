@@ -297,6 +297,20 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     (args) => store.findOverlaps(args.threshold ?? 0.5),
   );
   add(
+    "check_new_agent",
+    "Read-only check before creating a bot. Returns ranked existing matches, overlap scores, and a create, extend, or merge recommendation.",
+    {
+      name: z.string(),
+      description: z.string(),
+      handles: optionalStringList,
+      does_not_handle: optionalStringList,
+      merge_threshold: z.number().optional(),
+      extend_threshold: z.number().optional(),
+      match_threshold: z.number().optional(),
+    },
+    (args) => store.checkNewAgent(args),
+  );
+  add(
     "access_vs_use",
     "Flag declared connectors without recent reported usage and recent usage of undeclared connectors.",
     { days: z.number().int().optional() },

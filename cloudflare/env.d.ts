@@ -1,12 +1,14 @@
 interface Env {
   TEST_MIGRATIONS: D1Migration[];
   TEST_CONTRACT: string;
+  TEST_EVAL: string;
 }
 
 declare namespace Cloudflare {
   interface Env {
     TEST_MIGRATIONS: D1Migration[];
     TEST_CONTRACT: string;
+    TEST_EVAL: string;
     GITHUB_CLIENT_ID?: string;
     GITHUB_CLIENT_SECRET?: string;
     SESSION_SECRET?: string;
@@ -17,6 +19,9 @@ declare namespace Cloudflare {
     REQUIRE_BOT_TOKENS?: string;
     ENABLE_DIGEST_CRON?: string;
     BOT_TOKEN_PEPPER?: string;
+    ROLLCALL_CHECK_MERGE_OVERLAP?: string;
+    ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
+    ROLLCALL_CHECK_EXTEND_MATCH?: string;
     GITHUB_AUTHORIZE_URL?: string;
     GITHUB_TOKEN_URL?: string;
     GITHUB_API_URL?: string;
@@ -34,6 +39,9 @@ interface Env {
   REQUIRE_BOT_TOKENS?: string;
   ENABLE_DIGEST_CRON?: string;
   BOT_TOKEN_PEPPER?: string;
+  ROLLCALL_CHECK_MERGE_OVERLAP?: string;
+  ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
+  ROLLCALL_CHECK_EXTEND_MATCH?: string;
   GITHUB_AUTHORIZE_URL?: string;
   GITHUB_TOKEN_URL?: string;
   GITHUB_API_URL?: string;

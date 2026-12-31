@@ -302,6 +302,22 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         return db.find_overlaps(threshold)
 
     @tool
+    def check_new_agent(
+        name: str,
+        description: str,
+        handles: list[str] | None = None,
+        does_not_handle: list[str] | None = None,
+        merge_threshold: float | None = None,
+        extend_threshold: float | None = None,
+        match_threshold: float | None = None,
+    ) -> dict[str, Any]:
+        """Read-only check before creating a bot. Returns ranked existing matches, overlap scores, and a create, extend, or merge recommendation."""
+        return db.check_new_agent(
+            name, description, handles, does_not_handle,
+            merge_threshold, extend_threshold, match_threshold,
+        )
+
+    @tool
     def access_vs_use(days: int = 30) -> dict[str, Any]:
         """Flag declared connectors without recent reported usage and recent usage of undeclared connectors."""
         return db.access_vs_use(days)
@@ -397,7 +413,9 @@ def _limit_schema(schema: dict[str, Any], limit: int, key: str) -> None:
             schema.update(minimum=1, maximum=v.MAX_DAYS)
         elif key in {"change_id", "claim_id"}:
             schema.update(minimum=1, maximum=1_000_000_000)
-    elif schema.get("type") == "number" and key == "threshold":
+    elif schema.get("type") == "number" and key in {
+        "threshold", "merge_threshold", "extend_threshold", "match_threshold",
+    }:
         schema.update(minimum=0, maximum=1)
 
 

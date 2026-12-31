@@ -15,7 +15,7 @@ tools_list:
       - claim_agent
       - collect_token
   admin_read:
-    count: 12
+    count: 13
     tools:
       - list_agents
       - get_agent
@@ -28,9 +28,10 @@ tools_list:
       - connector_health
       - list_pending_changes
       - list_claims
+      - check_new_agent
       - digest
   admin_manage:
-    count: 30
+    count: 31
     tools:
       - register_agent
       - update_agent
@@ -52,6 +53,7 @@ tools_list:
       - connector_health
       - list_pending_changes
       - list_claims
+      - check_new_agent
       - digest
       - approve_agent
       - reject_agent
@@ -123,6 +125,9 @@ tools:
   list_claims:
     scopes: [admin_read, admin_manage]
     required: []
+  check_new_agent:
+    scopes: [admin_read, admin_manage]
+    required: [name, description]
   digest:
     scopes: [admin_read, admin_manage]
     required: []
