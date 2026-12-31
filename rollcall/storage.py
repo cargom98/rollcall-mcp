@@ -135,7 +135,10 @@ AGENT_COLUMNS = (
 ADDED_AGENT_COLUMNS = ("example_requests", "keywords", "does_not_handle")
 
 
-TOKEN_AGENT_COLUMNS = ("bot_token_hash", "bot_token_issued_at", "bot_token_revoked_at")
+TOKEN_AGENT_COLUMNS = (
+    "bot_token_hash", "bot_token_issued_at", "bot_token_revoked_at",
+    "bot_token_last_used_at", "bot_token_expires_at",
+)
 
 
 def _backup_before_token_migration(conn: sqlite3.Connection, path: Path) -> None:
@@ -233,6 +236,35 @@ def _migrate(conn: sqlite3.Connection) -> None:
         key_columns = {row[1] for row in conn.execute("PRAGMA table_info(admin_keys)")}
         if "agent_id" not in key_columns:
             conn.execute("ALTER TABLE admin_keys ADD COLUMN agent_id TEXT")
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(agents)")}
+    for column in ("bot_token_last_used_at", "bot_token_expires_at"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "bot_claims" in tables:
+        # Retired agents from earlier versions may still hold a token or an
+        # uncollected claim. Close those leftovers without touching live rows.
+        conn.execute(
+            """
+            UPDATE agents
+            SET bot_token_hash = NULL,
+                bot_token_revoked_at = COALESCE(bot_token_revoked_at, updated_at),
+                bot_token_expires_at = NULL
+            WHERE status = 'retired'
+              AND bot_token_hash IS NOT NULL
+              AND bot_token_hash != ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE bot_claims
+            SET status = 'rejected',
+                resolved_at = COALESCE(resolved_at, created_at),
+                resolved_by = COALESCE(resolved_by, 'admin')
+            WHERE status IN ('pending', 'approved')
+              AND agent_id IN (SELECT agent_id FROM agents WHERE status = 'retired')
+            """
+        )
 
 
 def database_path() -> Path:
@@ -646,7 +678,10 @@ class Store(AdminKeys):
         action = {"active": "approve", "rejected": "reject", "retired": "retire"}[status]
         with self.transaction(write=True) as conn:
             self._require_manage(conn, admin_digest)
-            return self._apply(conn, self._get(conn, aid), {"status": status}, "admin", action)
+            record = self._apply(conn, self._get(conn, aid), {"status": status}, "admin", action)
+            if status == "retired":
+                self._close_retired_identity(conn, aid)
+            return record
 
     def _require_manage(self, conn, admin_digest: str | None) -> None:
         if admin_digest is None:
@@ -731,18 +766,49 @@ class Store(AdminKeys):
         record = self.get(aid)
         return {**record, "quality_hints": quality_hints(record)}
 
+    def _token_expires_at(self) -> str | None:
+        days = bot_tokens.token_ttl_days()
+        if not days:
+            return None
+        return (self.now() + timedelta(days=days)).isoformat(timespec="microseconds")
+
     def _issue_token(self, conn, aid: str, stamp: str, actor: str) -> str:
         token = bot_tokens.generate_token()
         conn.execute(
             """
             UPDATE agents
-            SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL
+            SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL,
+                bot_token_last_used_at = NULL, bot_token_expires_at = ?
             WHERE agent_id = ?
             """,
-            (bot_tokens.hash_token(token), stamp, aid),
+            (bot_tokens.hash_token(token), stamp, self._token_expires_at(), aid),
         )
         self._audit(conn, stamp, actor, aid, "bot_token_issue", {"issued": True})
         return token
+
+    def _close_retired_identity(self, conn, aid: str) -> None:
+        stamp = self.stamp()
+        row = conn.execute(
+            "SELECT bot_token_hash FROM agents WHERE agent_id = ?", (aid,)
+        ).fetchone()
+        had_token = bool(row and row["bot_token_hash"])
+        if had_token:
+            conn.execute(
+                """
+                UPDATE agents
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL
+                WHERE agent_id = ?
+                """,
+                (stamp, aid),
+            )
+        conn.execute(
+            """
+            UPDATE bot_claims
+            SET status = 'rejected', resolved_at = ?, resolved_by = 'admin'
+            WHERE agent_id = ? AND status IN ('pending', 'approved')
+            """,
+            (stamp, aid),
+        )
 
     def _token_hash(self, conn, aid: str) -> str | None:
         row = conn.execute(
@@ -771,7 +837,11 @@ class Store(AdminKeys):
                 invalid = True
         with self.transaction(write=True) as conn:
             row = conn.execute(
-                "SELECT bot_token_hash, bot_token_revoked_at FROM agents WHERE agent_id = ?", (aid,)
+                """
+                SELECT bot_token_hash, bot_token_revoked_at, bot_token_expires_at
+                FROM agents WHERE agent_id = ?
+                """,
+                (aid,),
             ).fetchone()
             if row is None:
                 if allow_missing_agent:
@@ -785,9 +855,16 @@ class Store(AdminKeys):
                     reason = "missing" if not invalid else "mismatch"
                 elif not bot_tokens.tokens_match(parsed, stored):
                     reason = "mismatch"
+                elif row["bot_token_expires_at"] and datetime.fromisoformat(row["bot_token_expires_at"]) <= self.now():
+                    reason = "expired"
             elif revoked or bot_tokens.require_bot_tokens():
                 reason = "unclaimed" if parsed is None and not invalid else "mismatch"
             if reason is None:
+                if stored and parsed is not None:
+                    conn.execute(
+                        "UPDATE agents SET bot_token_last_used_at = ? WHERE agent_id = ?",
+                        (self.stamp(), aid),
+                    )
                 return
             self._audit(
                 conn, self.stamp(), actor, aid, "bot_token",
@@ -924,7 +1001,9 @@ class Store(AdminKeys):
         denied = False
         collected: dict[str, Any] | None = None
         with self.transaction(write=True) as conn:
-            self._get(conn, aid)
+            record = self._get(conn, aid)
+            if record["status"] == "retired":
+                raise RollcallError("Retired agents cannot collect a bot token.")
             row = conn.execute("SELECT * FROM bot_claims WHERE id = ?", (claim_id,)).fetchone()
             stamp = self.stamp()
             reason = None
@@ -986,7 +1065,7 @@ class Store(AdminKeys):
             conn.execute(
                 """
                 UPDATE agents
-                SET bot_token_hash = NULL, bot_token_revoked_at = ?
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL
                 WHERE agent_id = ?
                 """,
                 (stamp, aid),
@@ -1017,7 +1096,7 @@ class Store(AdminKeys):
             conn.execute(
                 """
                 UPDATE agents
-                SET bot_token_hash = NULL, bot_token_revoked_at = ?
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL
                 WHERE agent_id = ?
                 """,
                 (stamp, aid),
@@ -1032,6 +1111,71 @@ class Store(AdminKeys):
             )
             self._audit(conn, stamp, "admin", aid, "revoke_bot_token", {"revoked": True})
             return {"agent_id": aid, "revoked": True}
+
+    def token_hygiene(self, days: int = 30) -> dict[str, Any]:
+        days = v.integer(days, "days", 1, v.MAX_DAYS)
+        now = self.now()
+        cutoff = now - timedelta(days=days)
+        tokens: list[dict[str, Any]] = []
+        unused: list[dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT agent_id, name, owner, section, status,
+                       bot_token_hash, bot_token_issued_at, bot_token_last_used_at,
+                       bot_token_expires_at
+                FROM agents
+                """
+            )
+            for row in rows:
+                if row["bot_token_hash"]:
+                    last_used = row["bot_token_last_used_at"]
+                    issued = row["bot_token_issued_at"]
+                    activity = last_used or issued
+                    unused_flag = True if not activity else datetime.fromisoformat(activity) < cutoff
+                    expires = row["bot_token_expires_at"]
+                    item = {
+                        "agent_id": row["agent_id"],
+                        "name": row["name"],
+                        "status": row["status"],
+                        "issued_at": issued,
+                        "last_used_at": last_used,
+                        "expires_at": expires,
+                        "unused": unused_flag,
+                        "expired": bool(expires and datetime.fromisoformat(expires) <= now),
+                    }
+                    tokens.append(item)
+                    if unused_flag:
+                        unused.append(item)
+                elif row["status"] == "active":
+                    missing.append({
+                        "agent_id": row["agent_id"],
+                        "name": row["name"],
+                        "owner": row["owner"],
+                        "section": row["section"],
+                        "status": row["status"],
+                    })
+        tokens.sort(key=lambda item: (item["last_used_at"] is not None, item["last_used_at"] or "", item["agent_id"]))
+        unused.sort(key=lambda item: (item["last_used_at"] is not None, item["last_used_at"] or "", item["agent_id"]))
+        missing.sort(key=lambda item: item["agent_id"])
+        ready = not missing
+        return {
+            "days": days,
+            "since": cutoff.isoformat(timespec="microseconds"),
+            "tokens": tokens,
+            "unused_tokens": unused,
+            "active_without_token": missing,
+            "ready_for_require_bot_tokens": ready,
+            "readiness": (
+                "Every active agent has a bot token. REQUIRE_BOT_TOKENS=true is safe to keep on."
+                if ready
+                else (
+                    "Readiness check before REQUIRE_BOT_TOKENS=true: these active agents have no token "
+                    "and would be locked out of writes and get_my_record."
+                )
+            ),
+        }
 
     def cached_embeddings(self, model: str, hashes: list[str]) -> dict[str, list[float]]:
         found: dict[str, list[float]] = {}

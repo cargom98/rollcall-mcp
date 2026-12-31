@@ -19,6 +19,7 @@ declare namespace Cloudflare {
     REQUIRE_BOT_TOKENS?: string;
     ENABLE_DIGEST_CRON?: string;
     BOT_TOKEN_PEPPER?: string;
+    BOT_TOKEN_TTL_DAYS?: string;
     ROLLCALL_CHECK_MERGE_OVERLAP?: string;
     ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
     ROLLCALL_CHECK_EXTEND_MATCH?: string;
@@ -39,6 +40,7 @@ interface Env {
   REQUIRE_BOT_TOKENS?: string;
   ENABLE_DIGEST_CRON?: string;
   BOT_TOKEN_PEPPER?: string;
+  BOT_TOKEN_TTL_DAYS?: string;
   ROLLCALL_CHECK_MERGE_OVERLAP?: string;
   ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
   ROLLCALL_CHECK_EXTEND_MATCH?: string;

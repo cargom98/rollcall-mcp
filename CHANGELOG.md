@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- Token hygiene on the local server and the Cloudflare Worker: `bot_token_last_used_at` is recorded when a bot token authenticates a call. The Worker writes last-used at most about once an hour per token.
+- Admin read tool `token_hygiene(days=30)` lists tokens by last use, flags tokens unused for N days, and lists active agents that still have no token as a readiness check before `REQUIRE_BOT_TOKENS=true`.
+- Optional `BOT_TOKEN_TTL_DAYS` (default 0, expiry off). New tokens issued while it is set receive `bot_token_expires_at`. Existing tokens stay valid until reissued.
+- SQLite upgrade adds the new columns on open. D1 migration `0005_token_hygiene.sql`.
 - Read-only admin dashboard at Worker `GET /admin`, gated by the GitHub owner session or an `admin:read` / `admin:manage` Bearer token. Agent credentials receive 403. The page shows agents by section and owner, token state without token values, overlap clusters, blast radius per connector, and access vs use, with a strict Content-Security-Policy.
 - Local owner CLI `rollcall dashboard --out file.html`, which writes the same view from the SQLite inventory.
 - `rollcall eval --import-misses` writes confirmed routing misses to `evals/routing.candidates.yaml` for owner review. A miss is confirmed when one bot marked the request `not_mine` and exactly one other bot marked it `mine`. Duplicates against `evals/routing.yaml` and the candidates file are skipped. Import never edits `routing.yaml`.
@@ -15,7 +19,9 @@
 - Configurable recommendation thresholds: `ROLLCALL_CHECK_MERGE_OVERLAP` (default 0.50), `ROLLCALL_CHECK_EXTEND_OVERLAP` (default 0.35), and `ROLLCALL_CHECK_EXTEND_MATCH` (default: the who_handles strong threshold). Call arguments `merge_threshold`, `extend_threshold`, and `match_threshold` override those defaults.
 
 ### Changed
-- Agent tools/list stays 9. Admin read is 13. Admin manage is 31.
+- `retire_agent` revokes the bot token and rejects pending claims plus approved claims that have not been collected. Retired agents cannot collect a token.
+- Opening an existing database, or applying `0005`, also closes leftover tokens and uncollected claims on agents that are already retired.
+- Agent tools/list stays 9. Admin read is 14. Admin manage is 32.
 
 ## 0.6.0 (2026-12-30)
 

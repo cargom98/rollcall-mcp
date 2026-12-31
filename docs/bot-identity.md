@@ -160,7 +160,7 @@ cd cloudflare
 ./deploy.sh
 ```
 
-A normal `./deploy.sh` without that export leaves the tracked default `true`. For local `wrangler dev`, set the same flag in `.dev.vars` as shown in `.dev.vars.example`. Apply D1 migrations `0003_bot_tokens.sql` and `0004_claim_secrets.sql` with the usual `wrangler d1 migrations apply`.
+A normal `./deploy.sh` without that export leaves the tracked default `true`. For local `wrangler dev`, set the same flag in `.dev.vars` as shown in `.dev.vars.example`. Apply D1 migrations `0003_bot_tokens.sql`, `0004_claim_secrets.sql`, and `0005_token_hygiene.sql` with the usual `wrangler d1 migrations apply`.
 
 `BOT_TOKEN_PEPPER` is optional. For local Worker development it belongs in gitignored `.dev.vars`. For a deployed Worker, store it as a Worker secret or another private binding. Do not put it in `wrangler.jsonc`.
 
@@ -183,7 +183,7 @@ On hosts that give each bot a private store, keep the token and claim secret the
 
 **Lost claim secret.** Reject that pending claim with `reject_claim`. Verify the private storage path by writing a test value, then reading it back in a separate step. File a new `claim_agent`. At most 3 claims can be open per agent. If the lost-secret claim was already approved, `reject_claim` cannot resolve it, because only pending claims can be approved or rejected. Call `revoke_bot_token` or `reissue_bot_token` to reject remaining open claims, then file a new claim.
 
-**Retired bots.** `retire_agent` keeps the record and does not revoke the token or close claims. An approved claim on a retired bot can still collect a token. Reject pending claims, or revoke the token, when a bot is retired and should not collect.
+**Retired bots.** `retire_agent` keeps the record, revokes the bot token, and rejects pending claims plus approved claims that have not been collected. A retired agent cannot collect a token.
 
 **Private storage permissions.** Some hosted agent environments show per-bot storage files as `rw-rw-rw-` and do not allow `chmod`. Secrecy then depends on the storage mount's isolation. Treat a shared mount as public.
 

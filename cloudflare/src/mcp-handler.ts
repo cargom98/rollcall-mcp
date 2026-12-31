@@ -15,6 +15,7 @@ export async function handleMcp(
     staleDays: env.ROLLCALL_STALE_DAYS,
     requireBotTokens: env.REQUIRE_BOT_TOKENS,
     botTokenPepper: env.BOT_TOKEN_PEPPER,
+    botTokenTtlDays: env.BOT_TOKEN_TTL_DAYS,
     checkMergeOverlap: env.ROLLCALL_CHECK_MERGE_OVERLAP,
     checkExtendOverlap: env.ROLLCALL_CHECK_EXTEND_OVERLAP,
     checkExtendMatch: env.ROLLCALL_CHECK_EXTEND_MATCH,

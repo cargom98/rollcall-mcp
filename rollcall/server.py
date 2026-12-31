@@ -293,7 +293,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
 
     @tool
     def retire_agent(agent_id: str) -> dict[str, Any]:
-        """Retire a bot while retaining its record and audit history."""
+        """Retire a bot, revoke its token, and reject open or uncollected claims."""
         return db.set_status(agent_id, "retired", admin_digest=admin_digest)
 
     @tool
@@ -371,6 +371,11 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     def list_claims(status: str | None = None) -> dict[str, Any]:
         """List bot-token claims. Defaults to claims still waiting for owner review."""
         return {"claims": db.list_claims("pending" if status is None else status)}
+
+    @tool
+    def token_hygiene(days: int = 30) -> dict[str, Any]:
+        """List bot tokens by last use, flag tokens unused for N days, and list active agents that still have no token. Use the missing-token list as a readiness check before REQUIRE_BOT_TOKENS=true."""
+        return db.token_hygiene(days)
 
     @tool
     def approve_claim(claim_id: int) -> dict[str, Any]:

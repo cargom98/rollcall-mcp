@@ -29,6 +29,7 @@ export const ADMIN_READ_TOOLS = [
   "list_claims",
   "check_new_agent",
   "digest",
+  "token_hygiene",
 ] as const;
 
 export const ADMIN_MANAGE_TOOLS = [
