@@ -67,6 +67,17 @@ Default `OWNER_AUTH_MODE` is `github`.
 
 `OWNER_AUTH_MODE=access` uses Cloudflare Access instead. `/authorize` then requires `Cf-Access-Jwt-Assertion`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, and `OWNER_EMAILS`. The production hostname currently uses an Access Bypass policy so bots can reach `/mcp`. Bypass does not send that JWT, so GitHub login is the mode that works with Bypass left in place.
 
+## Admin dashboard
+
+`GET /admin` is a read-only HTML view of the inventory. Because Access Bypass can apply to the `workers.dev` host, the Worker checks auth on this route itself:
+
+- No credential: GitHub owner login (`OWNER_GITHUB_LOGINS`), then the same session cookie as `/authorize`. After login the browser returns to `/admin`.
+- `Authorization: Bearer` with `admin:read` or `admin:manage` (OAuth or a static admin key while those keys are enabled).
+- An `agent` token, including `CONNECTOR_KEY`, receives HTTP 403 and no inventory.
+- An unknown Bearer token receives HTTP 401.
+
+The page groups agents by section and owner and shows status, last heartbeat, and token state. It also shows overlap clusters from `find_overlaps`, blast radius per connector, and `access_vs_use`. It never renders bot tokens, hashes, admin keys, or claim secrets. Responses use a strict Content-Security-Policy with no scripts.
+
 ## GitHub OAuth app
 
 Create one OAuth app. GitHub OAuth apps are free.
@@ -117,6 +128,6 @@ Send a descriptive `User-Agent`. `workers.dev` Browser Integrity Check can rejec
 
 ## Access Bypass
 
-If the account has Zero Trust **Require Cloudflare Access protection** turned on, `/mcp` returns HTTP 403 error 1050 until a matching Access policy exists. Create a self-hosted Access application for the Worker hostname with a Bypass policy, because the Worker already enforces its own tokens. Keep Bypass on `/authorize`, `/callback`, `/oauth/token`, `/oauth/register`, and `/.well-known/oauth-*` as well, or bots and the OAuth client cannot complete login. The Worker still requires a token, or a static key during migration.
+If the account has Zero Trust **Require Cloudflare Access protection** turned on, `/mcp` returns HTTP 403 error 1050 until a matching Access policy exists. Create a self-hosted Access application for the Worker hostname with a Bypass policy, because the Worker already enforces its own tokens. Keep Bypass on `/authorize`, `/callback`, `/oauth/token`, `/oauth/register`, `/.well-known/oauth-*`, and `/admin` as well, or bots, the OAuth client, and the owner dashboard cannot complete login. The Worker still requires a token, a static key during migration, or the owner session on `/admin`.
 
 Zero Trust Free includes Access for teams under 50 users. See [Cloudflare costs](cloudflare-costs.md).

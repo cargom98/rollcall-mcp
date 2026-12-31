@@ -166,9 +166,12 @@ These commands need shell access to the database. They do not need an admin key.
 ./venv/bin/rollcall claims reject <claim_id>
 ./venv/bin/rollcall token reissue <agent_id>
 ./venv/bin/rollcall token revoke <agent_id>
+./venv/bin/rollcall dashboard --out ./rollcall-dashboard.html
 ./venv/bin/rollcall digest
 ./venv/bin/rollcall digest --since 7 --format text
 ```
+
+`dashboard --out` writes a static HTML file from the local database. It shows agents by section and owner, status, last heartbeat, token state (`has token`, `no token`, or `revoked`), overlap clusters, blast radius per connector, and access vs use. It never writes token values, hashes, admin keys, or claim secrets. The file is mode `0600`.
 
 `list --status` accepts `pending`, `active`, `rejected`, or `retired`. Exports go to stdout and contain the full inventory. Save them only to a private location, for example with `umask 077`.
 

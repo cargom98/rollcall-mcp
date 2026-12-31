@@ -121,10 +121,13 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall claims reject <claim_id>
     /workspace/rollcall/venv/bin/rollcall token reissue <agent_id>
     /workspace/rollcall/venv/bin/rollcall token revoke <agent_id>
+    /workspace/rollcall/venv/bin/rollcall dashboard --out /tmp/rollcall-dashboard.html
     /workspace/rollcall/venv/bin/rollcall digest
     /workspace/rollcall/venv/bin/rollcall digest --since 7 --format text
 
 Exports go to stdout. They contain the full inventory, so save them only to a private location, for example with umask 077.
+
+`rollcall dashboard --out file.html` writes the same read-only admin view as the Worker `/admin` page: agents grouped by section and owner, token state without token values, overlap clusters, blast radius per connector, and access vs use. The file is written mode `0600`.
 
 `rollcall digest` prints a compact health summary for a scheduler or admin bot. Default `--since` is 7 days. `--format json` (default) includes structured fields plus a short `summary` sentence. `--format text` prints only that sentence. The digest is owner CLI and admin-only; the agent role cannot call it.
 
@@ -373,6 +376,8 @@ Overlap detection compares every pair of active and pending agents, which is sui
 The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). The Worker, D1, KV, and routing internals are in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). GitHub OAuth and client URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Per-bot tokens and the claim rollout are in [docs/bot-identity.md](docs/bot-identity.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
 
 The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. Clients authorize with OAuth 2.1. Carlos signs in with GitHub, then grants `agent`, `admin:read`, or `admin:manage`. Static `CONNECTOR_KEY` and `ADMIN_KEY` still work while `ALLOW_STATIC_KEYS` is true.
+
+The read-only admin dashboard is `GET /admin`. The Worker enforces auth itself, including on the `workers.dev` host where Cloudflare Access is bypassed. A browser signs in with the same GitHub owner check as `/authorize` (`OWNER_GITHUB_LOGINS`). An `admin:read` or `admin:manage` Bearer token also works. An `agent` token is refused. The page is server-rendered, mobile-friendly, and sent with a strict Content-Security-Policy. It never shows bot tokens, token hashes, admin keys, or claim secrets.
 
 Worker threat model:
 
