@@ -15,6 +15,18 @@ import {
 import { embedCached, embedWithAi, type EmbedFn } from "./embeddings";
 import { RollcallError } from "./errors";
 import { document, qualityHints, rank, staleDays } from "./matching";
+import { confirmedFromFeedback } from "./misses";
+import {
+  MATCH_FORMULA,
+  OVERLAP_FORMULA,
+  assembleMatches,
+  overlapAgainstProposed,
+  parseProposal,
+  rankingCandidates,
+  rankingRequest,
+  recommend,
+  resolveMatchThreshold,
+} from "./precheck";
 import { blast, blastWeights, overlaps, tokenize } from "./similarity";
 import type { AgentRecord, Role, Routine } from "./types";
 import * as v from "./validation";
@@ -66,6 +78,11 @@ export class Store {
   clock: () => Date;
   requireTokens: boolean;
   tokenPepper: string;
+  checkEnv: {
+    ROLLCALL_CHECK_MERGE_OVERLAP?: string;
+    ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
+    ROLLCALL_CHECK_EXTEND_MATCH?: string;
+  };
 
   constructor(opts: {
     db: D1Database;
@@ -75,6 +92,9 @@ export class Store {
     clock?: () => Date;
     requireBotTokens?: string;
     botTokenPepper?: string;
+    checkMergeOverlap?: string;
+    checkExtendOverlap?: string;
+    checkExtendMatch?: string;
   }) {
     this.db = opts.db;
     this.ai = opts.ai ?? null;
@@ -83,6 +103,11 @@ export class Store {
     this.clock = opts.clock ?? (() => new Date());
     this.requireTokens = requireBotTokens(opts.requireBotTokens);
     this.tokenPepper = opts.botTokenPepper ?? "";
+    this.checkEnv = {
+      ROLLCALL_CHECK_MERGE_OVERLAP: opts.checkMergeOverlap,
+      ROLLCALL_CHECK_EXTEND_OVERLAP: opts.checkExtendOverlap,
+      ROLLCALL_CHECK_EXTEND_MATCH: opts.checkExtendMatch,
+    };
   }
 
   now(): Date {
@@ -544,6 +569,101 @@ export class Store {
     });
   }
 
+  async rankAgents(
+    agents: AgentRecord[],
+    request: string,
+    mode: "auto" | "lexical" | "hybrid" = "auto",
+  ): Promise<Record<string, unknown>> {
+    const feedback = await this.feedback();
+    const health = await this.health();
+    let vectors: number[][] | null = null;
+    if (mode !== "lexical") {
+      const active = agents.filter((a) => a.status === "active");
+      const texts = [request];
+      for (const agent of active) {
+        texts.push(document(agent));
+        texts.push(...(agent.example_requests ?? []));
+      }
+      texts.push(...feedback.map((f) => f.request));
+      vectors = active.length ? await this.embedTexts(texts) : await this.embedTexts([request]);
+    }
+    return rank({
+      agents,
+      request,
+      vectors,
+      feedback,
+      health,
+      now: this.now(),
+      mode: mode === "hybrid" && !vectors ? "auto" : mode,
+      staleDays: this.staleDaysValue,
+    });
+  }
+
+  async checkNewAgent(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const proposal = parseProposal(
+      {
+        name: args.name,
+        description: args.description,
+        handles: args.handles,
+        does_not_handle: args.does_not_handle,
+        merge_threshold: args.merge_threshold,
+        extend_threshold: args.extend_threshold,
+        match_threshold: args.match_threshold,
+      },
+      this.checkEnv,
+    );
+    const request = rankingRequest(proposal);
+    const agents = await this.all();
+    const records = new Map(
+      agents.filter((a) => a.status === "active" || a.status === "pending").map((a) => [a.agent_id, a]),
+    );
+    const ranked = await this.rankAgents(rankingCandidates(agents), request);
+    const overlapById = overlapAgainstProposed(agents, proposal);
+    const extra: Record<string, unknown>[] = [];
+    const rankedIds = new Set(((ranked.matches as { agent_id: string }[]) ?? []).map((m) => m.agent_id));
+    for (const [aid, overlap] of Object.entries(overlapById)) {
+      if (rankedIds.has(aid) || Number(overlap.score ?? 0) < proposal.extend_overlap) continue;
+      const agent = records.get(aid);
+      if (!agent) continue;
+      const one = await this.rankAgents(rankingCandidates([agent]), request);
+      extra.push(...((one.matches as Record<string, unknown>[]) ?? []));
+    }
+    const matches = assembleMatches(
+      (ranked.matches as Record<string, unknown>[]) ?? [],
+      extra,
+      records,
+      overlapById,
+      proposal.extend_overlap,
+    );
+    const matching = String(ranked.matching ?? "lexical");
+    const extendMatch = resolveMatchThreshold(proposal.extend_match, matching);
+    const decision = recommend(matches, {
+      merge_overlap: proposal.merge_overlap,
+      extend_overlap: proposal.extend_overlap,
+      extend_match: extendMatch,
+    });
+    const result: Record<string, unknown> = {
+      proposed: {
+        name: proposal.name,
+        description: proposal.description,
+        handles: proposal.handles,
+        does_not_handle: proposal.does_not_handle,
+      },
+      matching,
+      match_formula: MATCH_FORMULA,
+      overlap_formula: OVERLAP_FORMULA,
+      thresholds: {
+        merge_overlap: proposal.merge_overlap,
+        extend_overlap: proposal.extend_overlap,
+        extend_match: extendMatch,
+      },
+      matches,
+      ...decision,
+    };
+    if (ranked.matching_note) result.matching_note = ranked.matching_note;
+    return result;
+  }
+
   async findOverlaps(threshold: unknown = 0.5): Promise<Record<string, unknown>> {
     if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
       throw new RollcallError("threshold: must be a number from 0 to 1.");
@@ -716,7 +836,27 @@ export class Store {
         "Review its purpose, keywords, and example_requests, and add these requests to does_not_handle " +
         "or to the bot that actually handles them.";
     }
-    return { days: window, since: cutoff, feedback_counts: outcomes, bots };
+    return {
+      days: window,
+      since: cutoff,
+      feedback_counts: outcomes,
+      bots,
+      confirmed: confirmedFromFeedback(rows.results ?? []),
+    };
+  }
+
+  async confirmedRoutingMisses(days: unknown = 3650): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const cutoff = iso(new Date(this.now().getTime() - window * 86400000));
+    const rows = await this.db
+      .prepare(
+        `SELECT f.agent_id, a.name, f.request, f.outcome, f.created_at
+         FROM route_feedback f JOIN agents a ON a.agent_id = f.agent_id
+         WHERE f.created_at >= ? ORDER BY f.id`,
+      )
+      .bind(cutoff)
+      .all<{ agent_id: string; name: string; request: string; outcome: string; created_at: string }>();
+    return { days: window, since: cutoff, confirmed: confirmedFromFeedback(rows.results ?? []) };
   }
 
   async connectorHealth(days: unknown = 7): Promise<Record<string, unknown>> {
@@ -1016,6 +1156,137 @@ export class Store {
     await this.audit("admin", id, "revoke_bot_token", { revoked: true });
     return { agent_id: id, revoked: true };
   }
+
+  async digest(since: unknown = 7): Promise<Record<string, unknown>> {
+    const window = v.integer(since, "since", 1, v.MAX_DAYS);
+    const now = this.now();
+    const cutoffDate = new Date(now.getTime() - window * 86400000);
+    const cutoff = iso(cutoffDate);
+    const staleWindow = this.staleDaysValue;
+    const newlyStale = [];
+    for (const agent of ((await this.staleAgents(staleWindow)).agents as Record<string, unknown>[])) {
+      const reasons: string[] = [];
+      const currentReasons = agent.reasons as string[];
+      if (currentReasons.includes("stale_heartbeat")) {
+        const becameStale = new Date(new Date(String(agent.last_heartbeat)).getTime() + staleWindow * 86400000);
+        if (becameStale >= cutoffDate) reasons.push("stale_heartbeat");
+      }
+      if (currentReasons.includes("review_overdue")) {
+        if (String(agent.review_by) >= cutoffDate.toISOString().slice(0, 10)) reasons.push("review_overdue");
+      }
+      if (reasons.length) {
+        newlyStale.push({
+          agent_id: agent.agent_id,
+          name: agent.name,
+          status: agent.status,
+          last_heartbeat: agent.last_heartbeat,
+          review_by: agent.review_by,
+          reasons,
+          suggested_action: agent.suggested_action,
+        });
+      }
+    }
+
+    const health = (await this.connectorHealth(window)).connectors as Record<string, unknown>[];
+    const connectorsInError = health
+      .filter((item) => Number(item.errors) > 0)
+      .map((item) => ({
+        connector: item.connector,
+        status: item.status,
+        ok: item.ok,
+        errors: item.errors,
+        error_kinds: item.error_kinds,
+        affected_bots: ((item.affected_bots as { agent_id: string; name: string }[]) ?? []).map((bot) => ({
+          agent_id: bot.agent_id,
+          name: bot.name,
+        })),
+      }));
+
+    const missBots = (await this.routingMisses(window)).bots as {
+      agent_id: string;
+      name: string;
+      not_mine_count: number;
+      requests: { request: string }[];
+      hint: string;
+    }[];
+    const routingMisses = missBots.slice(0, 5).map((bot) => ({
+      agent_id: bot.agent_id,
+      name: bot.name,
+      not_mine_count: bot.not_mine_count,
+      sample_requests: bot.requests.slice(0, 3).map((row) => row.request),
+      hint: bot.hint,
+    }));
+
+    const pendingApprovals = (await this.listAgents("pending")).map((agent) => ({
+      agent_id: agent.agent_id,
+      name: agent.name,
+      section: agent.section,
+      registered_at: agent.registered_at,
+    }));
+    const pendingChanges = (await this.listPendingChanges("pending")).map((item) => ({
+      change_id: item.id,
+      agent_id: item.agent_id,
+      created_at: item.created_at,
+    }));
+    const pendingClaims = (await this.listClaims("pending")).map((item) => ({
+      claim_id: item.id,
+      agent_id: item.agent_id,
+      kind: item.kind,
+      verification_code: item.verification_code,
+      created_at: item.created_at,
+    }));
+    const missing = await this.db
+      .prepare(
+        `SELECT agent_id, name, owner, section FROM agents
+         WHERE status = 'active' AND (bot_token_hash IS NULL OR bot_token_hash = '')
+         ORDER BY section, name, agent_id`,
+      )
+      .all<{ agent_id: string; name: string; owner: string; section: string }>();
+    const missingTokens = missing.results ?? [];
+
+    const counts = {
+      newly_stale_agents: newlyStale.length,
+      connectors_in_error: connectorsInError.length,
+      routing_miss_bots: missBots.length,
+      pending_approvals: pendingApprovals.length,
+      pending_changes: pendingChanges.length,
+      pending_claims: pendingClaims.length,
+      active_without_token: missingTokens.length,
+    };
+    return {
+      generated_at: this.stamp(),
+      since_days: window,
+      since: cutoff,
+      stale_days: staleWindow,
+      counts,
+      newly_stale_agents: newlyStale.slice(0, 20),
+      connectors_in_error: connectorsInError.slice(0, 20),
+      routing_misses: routingMisses,
+      pending_approvals: pendingApprovals.slice(0, 20),
+      pending_changes: pendingChanges.slice(0, 20),
+      pending_claims: pendingClaims.slice(0, 20),
+      active_without_token: missingTokens.slice(0, 20),
+      summary: digestSummary(window, counts),
+    };
+  }
+}
+
+function digestSummary(since: number, counts: Record<string, number>): string {
+  const parts: [number, string, string][] = [
+    [counts.newly_stale_agents, "newly stale bot", "newly stale bots"],
+    [counts.connectors_in_error, "connector in error", "connectors in error"],
+    [counts.routing_miss_bots, "routing-miss bot", "routing-miss bots"],
+    [counts.pending_approvals, "pending approval", "pending approvals"],
+    [counts.pending_changes, "pending change", "pending changes"],
+    [counts.pending_claims, "pending claim", "pending claims"],
+    [counts.active_without_token, "active bot without a token", "active bots without a token"],
+  ];
+  const items = parts
+    .filter(([count]) => count)
+    .map(([count, singular, plural]) => `${count} ${count === 1 ? singular : plural}`);
+  const prefix = `Rollcall digest for the last ${since} day${since === 1 ? "" : "s"}`;
+  if (!items.length) return `${prefix}: nothing needs attention.`;
+  return `${prefix}: ${items.join(", ")}.`;
 }
 
 function staleAction(agent: AgentRecord, reasons: string[]): string {
