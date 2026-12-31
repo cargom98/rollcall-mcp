@@ -48,6 +48,9 @@ By default the SQLite database is `/workspace/rollcall-data/rollcall.db`. The em
 | `ROLLCALL_MODEL_DIR` | `/workspace/rollcall-data/models` | Local `BAAI/bge-small-en-v1.5` cache. |
 | `ROLLCALL_EMBEDDINGS` | `auto` | Set to `off` to force lexical matching. |
 | `ROLLCALL_STALE_DAYS` | `14` | Heartbeat age used by stale warnings. |
+| `ROLLCALL_CHECK_MERGE_OVERLAP` | `0.50` | `check_new_agent` overlap score at or above this recommends merge. |
+| `ROLLCALL_CHECK_EXTEND_OVERLAP` | `0.35` | `check_new_agent` overlap score at or above this recommends extend. |
+| `ROLLCALL_CHECK_EXTEND_MATCH` | unset | `check_new_agent` match score at or above this recommends extend. Unset uses the who_handles strong threshold. |
 | `ROLLCALL_ALLOW_MODEL_DOWNLOAD` | unset | Set to `1` to allow a download when a cached model is already present. |
 | `ADMIN_AGENT_IDS` | unset | Comma-separated admin bot ids. When set, admin tools require `caller_agent_id` and a key bound with `--agent-id`. |
 | `REQUIRE_BOT_TOKENS` | `true` | When true, unclaimed records cannot be written or read with `get_my_record`. Set `false` only while an existing fleet claims tokens. |
@@ -76,7 +79,7 @@ Admin keys are created from the owner's shell. The create command prints the key
 ./venv/bin/rollcall admin-key revoke --label inventory-reader
 ```
 
-- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`
+- **read**: `list_agents`, `get_agent`, `find_overlaps`, `check_new_agent`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`
 - **manage**: all agent tools, all read tools, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, and `revoke_bot_token`
 
 Labels stay reserved after revocation. Use a new label for a replacement key. Copy the printed key into the admin connector config. Do not commit it.

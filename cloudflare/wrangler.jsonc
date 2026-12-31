@@ -46,6 +46,9 @@
   ],
   "vars": {
     "ROLLCALL_STALE_DAYS": "14",
+    "ROLLCALL_CHECK_MERGE_OVERLAP": "0.50",
+    "ROLLCALL_CHECK_EXTEND_OVERLAP": "0.35",
+    "ROLLCALL_CHECK_EXTEND_MATCH": "",
     "ALLOW_STATIC_KEYS": "true",
     "STATIC_ADMIN_SCOPE": "manage",
     "OWNER_AUTH_MODE": "github",
