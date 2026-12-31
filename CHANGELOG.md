@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `rollcall eval --import-misses` writes confirmed routing misses to `evals/routing.candidates.yaml` for owner review. A miss is confirmed when one bot marked the request `not_mine` and exactly one other bot marked it `mine`. Duplicates against `evals/routing.yaml` and the candidates file are skipped. Import never edits `routing.yaml`.
+- `rollcall eval --promote-candidates` appends reviewed cases whose `expected` value matches a fixture name. Unmapped live bot names stay in the candidates file.
+- Admin `routing_misses` now includes a `confirmed` list. Cloudflare also serves admin-only `GET /export/routing-misses` for the same payload. The owner CLI can import from the local SQLite database, a saved JSON export, or that Worker path.
+- Imported request text has token- or key-like spans replaced with `[redacted]`. The hybrid regression gate (top-1 >= 0.933) still runs on `evals/routing.yaml`.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

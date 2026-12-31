@@ -39,6 +39,30 @@ def parser() -> argparse.ArgumentParser:
     evaluation = sub.add_parser("eval", help="Score routing on the fixture evaluation set (temporary database).")
     evaluation.add_argument("--file", help="Path to routing.yaml (default: evals/routing.yaml in the source tree).")
     evaluation.add_argument("--verbose", action="store_true", help="List misses for each mode.")
+    evaluation.add_argument(
+        "--import-misses", action="store_true",
+        help="Write confirmed routing misses to a reviewable candidates YAML file.",
+    )
+    evaluation.add_argument(
+        "--promote-candidates", action="store_true",
+        help="Move reviewed candidate cases whose expected name matches a fixture into routing.yaml.",
+    )
+    evaluation.add_argument(
+        "--candidates",
+        help="Path to routing.candidates.yaml (default: evals/routing.candidates.yaml).",
+    )
+    evaluation.add_argument(
+        "--days", type=int,
+        help="Limit imported misses to this many days. Default: all local history, or 3650 from a Worker.",
+    )
+    evaluation.add_argument(
+        "--from-export",
+        help="JSON file exported from routing_misses or GET /export/routing-misses.",
+    )
+    evaluation.add_argument(
+        "--from-worker",
+        help="Worker origin URL. Reads GET /export/routing-misses with an admin key from the environment.",
+    )
     pending = sub.add_parser("pending", help="List or resolve queued profile changes for approved bots.")
     pending.add_argument(
         "action", nargs="?", choices=("approve", "reject"),
@@ -73,7 +97,47 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "eval":
             from .evaluation import evaluate, format_results
+            from .miss_import import (
+                fetch_worker_export,
+                import_misses,
+                load_export_file,
+                promote_candidates,
+            )
 
+            if args.import_misses and args.promote_candidates:
+                raise RollcallError("Use --import-misses or --promote-candidates, not both.")
+            if args.promote_candidates:
+                if args.from_export or args.from_worker or args.days is not None:
+                    raise RollcallError("Promote reads the candidates file only.")
+                result = promote_candidates(eval_path=args.file, candidates_path=args.candidates)
+                print(
+                    f"Promoted {result['promoted']} case(s) into {result['eval_path']}. "
+                    f"{result['remaining']} candidate(s) still need review "
+                    f"({result['skipped_unmapped']} unmapped, {result['skipped_duplicate']} duplicate)."
+                )
+                return 0
+            if args.import_misses:
+                if args.from_export and args.from_worker:
+                    raise RollcallError("Use --from-export or --from-worker, not both.")
+                if args.from_export:
+                    confirmed = load_export_file(args.from_export)
+                elif args.from_worker:
+                    confirmed = fetch_worker_export(args.from_worker, args.days)
+                else:
+                    store = Store()
+                    confirmed = store.confirmed_routing_misses(args.days)["confirmed"]
+                result = import_misses(
+                    confirmed, eval_path=args.file, candidates_path=args.candidates,
+                )
+                print(
+                    f"Wrote {result['added']} candidate case(s) to {result['path']}. "
+                    f"Skipped {result['skipped_duplicate']} duplicate(s) and "
+                    f"{result['skipped_invalid']} invalid request(s). "
+                    "Review the file before promoting cases into routing.yaml."
+                )
+                return 0
+            if args.from_export or args.from_worker or args.candidates or args.days is not None:
+                raise RollcallError("Those flags apply only with --import-misses or --promote-candidates.")
             print(format_results(evaluate(args.file), verbose=args.verbose))
             return 0
         store = Store()

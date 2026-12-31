@@ -15,6 +15,7 @@ import {
 import { embedCached, embedWithAi, type EmbedFn } from "./embeddings";
 import { RollcallError } from "./errors";
 import { document, qualityHints, rank, staleDays } from "./matching";
+import { confirmedFromFeedback } from "./misses";
 import { blast, blastWeights, overlaps, tokenize } from "./similarity";
 import type { AgentRecord, Role, Routine } from "./types";
 import * as v from "./validation";
@@ -702,7 +703,27 @@ export class Store {
         "Review its purpose, keywords, and example_requests, and add these requests to does_not_handle " +
         "or to the bot that actually handles them.";
     }
-    return { days: window, since: cutoff, feedback_counts: outcomes, bots };
+    return {
+      days: window,
+      since: cutoff,
+      feedback_counts: outcomes,
+      bots,
+      confirmed: confirmedFromFeedback(rows.results ?? []),
+    };
+  }
+
+  async confirmedRoutingMisses(days: unknown = 3650): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const cutoff = iso(new Date(this.now().getTime() - window * 86400000));
+    const rows = await this.db
+      .prepare(
+        `SELECT f.agent_id, a.name, f.request, f.outcome, f.created_at
+         FROM route_feedback f JOIN agents a ON a.agent_id = f.agent_id
+         WHERE f.created_at >= ? ORDER BY f.id`,
+      )
+      .bind(cutoff)
+      .all<{ agent_id: string; name: string; request: string; outcome: string; created_at: string }>();
+    return { days: window, since: cutoff, confirmed: confirmedFromFeedback(rows.results ?? []) };
   }
 
   async connectorHealth(days: unknown = 7): Promise<Record<string, unknown>> {

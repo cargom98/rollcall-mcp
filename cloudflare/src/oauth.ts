@@ -7,6 +7,7 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import { parseAdminAgentIds } from "./admin-binding";
 import { isScope, resolveStaticKey, scopeFromList, SCOPES } from "./auth";
+import { handleMissExport } from "./export-misses";
 import { handleMcp } from "./mcp-handler";
 import { finishGithubLogin, ownerProps, requireOwner } from "./owner";
 import type { AuthProps, Scope } from "./types";
@@ -127,6 +128,7 @@ const defaultHandler = {
     if (url.pathname === "/" || url.pathname === "/health") {
       return Response.json({ ok: true, service: "rollcall", transport: "mcp-streamable-http" });
     }
+    if (url.pathname === "/export/routing-misses") return handleMissExport(request, env);
     if (url.pathname === "/callback") return finishGithubLogin(request, env);
     if (url.pathname === "/authorize" && request.method === "GET") return authorizeGet(request, env);
     if (url.pathname === "/authorize" && request.method === "POST") return authorizePost(request, env);

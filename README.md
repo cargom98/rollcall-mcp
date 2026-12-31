@@ -110,6 +110,8 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall export --format md
     /workspace/rollcall/venv/bin/rollcall export --format json
     /workspace/rollcall/venv/bin/rollcall eval
+    /workspace/rollcall/venv/bin/rollcall eval --import-misses
+    /workspace/rollcall/venv/bin/rollcall eval --promote-candidates
     /workspace/rollcall/venv/bin/rollcall pending
     /workspace/rollcall/venv/bin/rollcall pending approve <change_id>
     /workspace/rollcall/venv/bin/rollcall pending reject <change_id>
@@ -153,7 +155,7 @@ The client should send only the fields it intends to set. Null values are reject
 | stale_agents(days=14) | Returns non-retired agents whose last heartbeat is more than days old or whose review date is before today (UTC), each with a suggested_action. |
 | blast_radius() | Scores active and pending agents, highest first, and returns the weights. Each bot includes a factors list (data classes, external sending, spending, connectors) whose points add up to its score. |
 | export_inventory(format='json') | Exports all agents as md or json. The result contains summary, format, and content, and the content itself starts with the summary counts. |
-| routing_misses(days=30) | Lists not_mine routing feedback grouped by bot, with the requests and a hint to fix that bot's purpose, keywords, or examples. |
+| routing_misses(days=30) | Lists not_mine routing feedback grouped by bot, with the requests and a hint to fix that bot's purpose, keywords, or examples. Also returns `confirmed` misses: a request plus the bot that later marked it `mine`. |
 | connector_health(days=7) | For usage reported with an outcome, shows ok and error counts, error kinds, a status (healthy, degraded, failing), and the bots affected by each connector. |
 | list_pending_changes(status='pending') | Lists queued profile changes. Status may be pending, approved, rejected, or superseded. |
 | approve_pending_change(change_id) | Applies a queued profile change to the bot. Manage scope only. |
@@ -257,7 +259,17 @@ Results measured for 0.3.0:
 | 0.3.0 lexical | 86.7% | 93.3% | 100.0% | 75.0% |
 | 0.3.0 hybrid | 96.7% | 100.0% | 100.0% | 100.0% |
 
-Top-1 and top-3 are measured over the 30 requests with an expected bot; a request answered with no_match counts as a miss. No-match precision is the share of no_match verdicts that were correct. The 0.2.0 router had no verdict, so an empty match list counts as its no_match. The hybrid regression test fails if hybrid top-1 falls below 0.933.
+Top-1 and top-3 are measured over the 30 requests with an expected bot; a request answered with no_match counts as a miss. No-match precision is the share of no_match verdicts that were correct. The 0.2.0 router had no verdict, so an empty match list counts as its no_match. The hybrid regression test fails if hybrid top-1 falls below 0.933. CI scores `evals/routing.yaml` only.
+
+`rollcall eval --import-misses` reads confirmed misses from the local SQLite database: a request that one bot marked `not_mine` and exactly one other bot marked `mine`. It writes reviewable cases to `evals/routing.candidates.yaml` in the same fixtures-and-cases format as `routing.yaml`. Duplicate requests already in `routing.yaml` or the candidates file are skipped. Token- or key-like spans in request text are replaced with `[redacted]`. Import never edits `routing.yaml`.
+
+For Cloudflare, call admin `routing_misses` and save the JSON, or fetch `GET /export/routing-misses` with an `admin:read` or `admin:manage` credential. Then:
+
+    /workspace/rollcall/venv/bin/rollcall eval --import-misses --from-export misses.json
+    ROLLCALL_WORKER_ADMIN_KEY='<admin-key>' \
+      /workspace/rollcall/venv/bin/rollcall eval --import-misses --from-worker https://rollcall.<account>.workers.dev
+
+Review each candidate. If `expected` is a live bot name, map it to the matching fixture name in `routing.yaml`. Promote reviewed cases with `rollcall eval --promote-candidates`. Promote appends only cases whose `expected` value is a fixture name or null. Unmapped cases stay in the candidates file. After promotion, `rollcall eval` and the CI gate run on the grown `routing.yaml` set.
 
 ## Scoring
 
