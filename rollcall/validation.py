@@ -20,6 +20,7 @@ TEXT_LIMITS = {
     "agent_id": 128,
     "name": 120,
     "purpose": 500,
+    "description": 500,
     "owner": 120,
     "section": 60,
     "connectors": 100,
@@ -34,6 +35,7 @@ TEXT_LIMITS = {
     "example_requests": 300,
     "keywords": 60,
     "does_not_handle": 300,
+    "handles": 300,
     "error_kind": 120,
     "outcome": 16,
     "bot_token": 128,
@@ -54,7 +56,7 @@ LIST_FIELDS = (
     "example_requests", "keywords", "does_not_handle",
 )
 ROUTING_FIELDS = ("example_requests", "keywords", "does_not_handle")
-ROUTING_LIMITS = {"example_requests": 10, "keywords": 30, "does_not_handle": 10}
+ROUTING_LIMITS = {"example_requests": 10, "keywords": 30, "does_not_handle": 10, "handles": 10}
 PROFILE_FIELDS = (
     "name", "purpose", "owner", "section", "connectors", "accounts",
     "routines", "data_classes", "can_send_external", "can_spend", "review_by",
@@ -137,7 +139,7 @@ SECRET_COMPACT = (
     "connectionstring", "sessionid",
 )
 KNOWN_FIELDS = set(TEXT_LIMITS) | set(PROFILE_FIELDS) | {
-    "agent_id", "count", "days", "threshold", "status", "format",
+    "agent_id", "count", "days", "since", "threshold", "status", "format",
     "outcome", "error_kind", "change_id", "caller_agent_id", "admin_agent_id",
     "bot_token", "claim_secret", "note", "claim_id",
 }

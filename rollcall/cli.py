@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -84,6 +85,15 @@ def parser() -> argparse.ArgumentParser:
     claims.add_argument(
         "--status", choices=("pending", "approved", "rejected", "collected"), default="pending",
         help="Status filter when listing. Default: pending.",
+    )
+    digest = sub.add_parser("digest", help="Print a compact health digest for a scheduled relay.")
+    digest.add_argument(
+        "--since", type=int, default=7,
+        help="Window in days for newly stale bots, connector errors, and routing misses. Default: 7.",
+    )
+    digest.add_argument(
+        "--format", choices=("json", "text"), default="json",
+        help="json includes structured fields and a short summary. text prints only the summary.",
     )
     return p
 
@@ -227,6 +237,12 @@ def main(argv: list[str] | None = None) -> int:
                 decision = "approved" if args.action == "approve" else "rejected"
                 result = store.resolve_claim(args.claim_id, decision)
                 print(f"{decision.capitalize()} claim {result['claim_id']} for {result['agent_id']}.")
+        elif args.command == "digest":
+            result = store.digest(args.since)
+            if args.format == "text":
+                print(result["summary"])
+            else:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except RollcallError as exc:
         print(f"rollcall: {exc}", file=sys.stderr)

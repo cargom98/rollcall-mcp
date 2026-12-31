@@ -1,6 +1,6 @@
 # Cloudflare OAuth and GitHub
 
-This page is the auth model for the remote Worker. Architecture is in [Cloudflare architecture](cloudflare-architecture.md). Deploy commands are in [Cloudflare deploy](cloudflare-deploy.md).
+This page is the auth model for the remote Worker. Architecture is in [Cloudflare architecture](cloudflare-architecture.md). Deploy commands are in [Cloudflare deploy](cloudflare-deploy.md). Per-bot tokens, which bind writes to the bot that holds them, are in [Bot identity](bot-identity.md).
 
 The Worker is both the MCP resource server and the OAuth 2.1 authorization server, using `@cloudflare/workers-oauth-provider`. GitHub is used only to identify the owner. rollcall then issues its own access and refresh tokens.
 
@@ -11,8 +11,8 @@ The consent page grants exactly one rollcall scope, plus `offline_access` so the
 | Scope | Tool count | Tools |
 | --- | --- | --- |
 | `agent` | 9 | `register_agent`, `update_agent`, `heartbeat`, `report_usage`, `who_handles`, `get_my_record`, `route_feedback`, `claim_agent`, `collect_token` |
-| `admin:read` | 11 | `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims` |
-| `admin:manage` | 29 | every `agent` tool, every `admin:read` tool, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, `revoke_bot_token` |
+| `admin:read` | 13 | `list_agents`, `get_agent`, `find_overlaps`, `check_new_agent`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`, `digest` |
+| `admin:manage` | 31 | every `agent` tool, every `admin:read` tool, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, `revoke_bot_token` |
 
 `admin:read` cannot call agent write tools or manage tools. `admin:manage` is the owner connector.
 
@@ -29,7 +29,7 @@ When `ADMIN_AGENT_IDS` is set:
 - The owner consent page asks which admin bot an `admin:read` or `admin:manage` token is bound to. The token stores that id. A later call must send the same `caller_agent_id`.
 - An agent-scope token still cannot list or call admin tools.
 
-The declared id alone is spoofable. If the host shares connectors and secrets across one person's bots, any bot that can reach the admin credential could still present it with the right id. The binding stops accidental or misrouted admin use and audits `denied_admin_agent`. For real isolation, keep the admin credential where only the admin bot or the owner can reach it, or keep admin tools behind owner OAuth. OAuth identifies the person, not the bot.
+The declared id alone is spoofable. If the host shares connectors and secrets across one person's bots, any bot that can reach the admin credential could still present it with the right id. The binding stops accidental or misrouted admin use and audits `denied_admin_agent`. For real isolation, keep the admin credential where only the admin bot or the owner can reach it, or keep admin tools behind owner OAuth. OAuth identifies the person, not the bot. Agent writes after a record has a token also need that bot's `bot_token`; see [Bot identity](bot-identity.md). When `ADMIN_AGENT_IDS` is set, `list_claims`, `approve_claim`, `reject_claim`, `reissue_bot_token`, and `revoke_bot_token` also require the bound `caller_agent_id`.
 
 ## Static keys
 

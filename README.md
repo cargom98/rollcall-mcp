@@ -8,6 +8,7 @@ Version 0.6.0. Runs on Linux with Python 3.11 or later.
 
 - **Local stdio (Python).** Bots on this machine start `rollcall serve` and share one SQLite database. Follow [docs/local-setup.md](docs/local-setup.md).
 - **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Architecture is in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). OAuth, GitHub app setup, and connector URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Monthly cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local Worker development is covered at the end of the local setup guide.
+- **Bot identity.** Per-bot tokens, the claim flow, `REQUIRE_BOT_TOKENS`, and the fleet rollout runbook are in [docs/bot-identity.md](docs/bot-identity.md).
 
 | | Local stdio | Cloudflare Worker |
 | --- | --- | --- |
@@ -91,7 +92,7 @@ Create keys from the owner's shell:
     /workspace/rollcall/venv/bin/rollcall admin-key list
     /workspace/rollcall/venv/bin/rollcall admin-key revoke --label inventory-reader
 
-- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, and list_pending_changes.
+- **read**: exposes list_agents, get_agent, find_overlaps, check_new_agent, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, list_pending_changes, list_claims, and digest.
 - **manage**: exposes all agent tools plus all read tools, and approve_agent, reject_agent, retire_agent, approve_pending_change, and reject_pending_change.
 
 The create command prints the new key once, to stdout. Copy it directly into the connector's private configuration. The database stores only its SHA-256 hash, along with the label, scope, creation time, last-used time, and revocation time. A lost key cannot be recovered; revoke it and create another. Listing keys shows labels, scopes, and timestamps only.
@@ -120,8 +121,12 @@ These owner commands work without a key. Shell access to the machine and its dat
     /workspace/rollcall/venv/bin/rollcall claims reject <claim_id>
     /workspace/rollcall/venv/bin/rollcall token reissue <agent_id>
     /workspace/rollcall/venv/bin/rollcall token revoke <agent_id>
+    /workspace/rollcall/venv/bin/rollcall digest
+    /workspace/rollcall/venv/bin/rollcall digest --since 7 --format text
 
 Exports go to stdout. They contain the full inventory, so save them only to a private location, for example with umask 077.
+
+`rollcall digest` prints a compact health summary for a scheduler or admin bot. Default `--since` is 7 days. `--format json` (default) includes structured fields plus a short `summary` sentence. `--format text` prints only that sentence. The digest is owner CLI and admin-only; the agent role cannot call it.
 
 ## Tool reference
 
@@ -151,12 +156,14 @@ The client should send only the fields it intends to set. Null values are reject
 | reject_agent(agent_id) | Sets status to rejected. |
 | retire_agent(agent_id) | Sets status to retired. Retains the record; does not revoke the bot's actual access. |
 | find_overlaps(threshold=0.5) | Compares active and pending agents. Returns pairs whose score is at least the threshold and greater than zero, each with shared_terms, shared connectors and accounts, and a recommendation (merge, split responsibilities, or fine) with a one-sentence why. |
+| check_new_agent(name, description, handles?, does_not_handle?, merge_threshold?, extend_threshold?, match_threshold?) | Read-only pre-creation check. Ranks existing active and pending bots with the who_handles hybrid score, scores overlap with the find_overlaps formula, and recommends create, extend, or merge. Does not register or update any bot. Admin read and manage only. |
 | access_vs_use(days=30) | For active and pending agents, flags declared connectors with no reported usage in the window and connectors used in the window but not declared. Adds concrete actions, such as "Remove connector X from bot Y (declared, no use in 30 days)" and "Declare connector Z on bot Y (used but undeclared)". |
 | stale_agents(days=14) | Returns non-retired agents whose last heartbeat is more than days old or whose review date is before today (UTC), each with a suggested_action. |
 | blast_radius() | Scores active and pending agents, highest first, and returns the weights. Each bot includes a factors list (data classes, external sending, spending, connectors) whose points add up to its score. |
 | export_inventory(format='json') | Exports all agents as md or json. The result contains summary, format, and content, and the content itself starts with the summary counts. |
 | routing_misses(days=30) | Lists not_mine routing feedback grouped by bot, with the requests and a hint to fix that bot's purpose, keywords, or examples. Also returns `confirmed` misses: a request plus the bot that later marked it `mine`. |
 | connector_health(days=7) | For usage reported with an outcome, shows ok and error counts, error kinds, a status (healthy, degraded, failing), and the bots affected by each connector. |
+| digest(since=7) | Compact admin summary for a weekly relay: newly stale agents, connectors in error, top routing misses, pending approvals, pending profile changes, pending bot-token claims, and active agents without a bot token. Returns structured JSON plus a short `summary` sentence. Read and manage. |
 | list_pending_changes(status='pending') | Lists queued profile changes. Status may be pending, approved, rejected, or superseded. |
 | approve_pending_change(change_id) | Applies a queued profile change to the bot. Manage scope only. |
 | reject_pending_change(change_id) | Rejects a queued profile change and leaves the bot record unchanged. Manage scope only. |
@@ -184,6 +191,8 @@ The admin connector exposes only the tools permitted by its key. A read key cann
 Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way. Upgrading to 0.6.0 adds token hash columns and `bot_claims`. If the database already has agent rows, rollcall copies it to `backups/<db>.pre-0.6.0` before altering the schema.
 
 ## Bot identity
+
+The full write-up, enforcement settings, and rollout runbook are in [docs/bot-identity.md](docs/bot-identity.md).
 
 Hosts such as Grok Bot share one MCP connector and one OAuth sign-in across every bot. `agent_id` in a request is only a claim. A per-bot `bot_token` binds later writes and `get_my_record` to the bot that holds the token.
 
@@ -289,23 +298,41 @@ Blast radius ranges from 0 to 100:
 
 Data points are capped at 30 and connector points at 30. Scores 0–29 are low, 30–59 medium, and 60–100 high. This is a prioritization heuristic based on self-reported data.
 
+## Pre-creation check
+
+`check_new_agent` is an admin read tool. Call it before registering a new bot. It does not write inventory rows.
+
+Inputs: proposed `name` and `description` (the purpose, one or two sentences), optional `handles` (example requests, same limits as `example_requests`), and optional `does_not_handle`.
+
+The tool builds a routing request from the name, description, and handles, then calls the existing `who_handles` ranker (0.20 BM25 + 0.80 semantic). Pending bots are included by scoring them with that same ranker. Each returned bot also gets a `find_overlaps` score against the proposal. The proposal has no connectors or accounts, so the overlap score is `0.7 ×` purpose cosine.
+
+Default recommendation thresholds, overridable per call or with environment variables:
+
+| Decision | Default | Environment variable | Call argument |
+| --- | --- | --- | --- |
+| merge | overlap ≥ 0.50 | `ROLLCALL_CHECK_MERGE_OVERLAP` | `merge_threshold` |
+| extend | overlap ≥ 0.35, or match ≥ the who_handles strong threshold (0.346 hybrid, 0.231 lexical) | `ROLLCALL_CHECK_EXTEND_OVERLAP`, `ROLLCALL_CHECK_EXTEND_MATCH` | `extend_threshold`, `match_threshold` |
+| create | neither merge nor extend | | |
+
+`extend_threshold` must be less than or equal to `merge_threshold`. The response includes the thresholds used, ranked matches with `match_score` and `overlap_score`, `recommendation`, `target_agent_id`, `why`, and `next_step`. The agent role cannot list or call this tool.
+
 ## Input limits
 
 | Field | Limit |
 | --- | --- |
 | agent_id | 128 characters; letters, digits, dots, underscores, colons, hyphens |
 | name, routine name | 120 characters |
-| purpose | 500 characters, one or two sentences |
+| purpose, description | 500 characters, one or two sentences |
 | owner, account label | 120 characters |
 | section | 60 characters |
 | connector, tool, routine schedule | 100, 100, and 120 characters respectively |
-| lists | 50 items each; data_classes at most 7; example_requests and does_not_handle at most 10; keywords at most 30 |
+| lists | 50 items each; data_classes at most 7; example_requests, handles, and does_not_handle at most 10; keywords at most 30 |
 | error_kind | 120 characters |
 | review_by | 10 characters, YYYY-MM-DD |
 | who_handles request | 1,000 characters |
 | usage count | 1–1,000,000 per report |
 | days | 1–3,650 |
-| overlap threshold | 0–1 |
+| overlap threshold, merge_threshold, extend_threshold, match_threshold | 0–1 |
 | entire request | 32,000 characters of text |
 
 Text fields must be single-line. Unknown fields and incorrect types are rejected. Duplicate list items are removed. Values that look like secrets and field names that refer to credentials are rejected, and rejected values are not written to the database or logs.
@@ -343,7 +370,7 @@ Overlap detection compares every pair of active and pending agents, which is sui
 
 ## Cloudflare Worker
 
-The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). The Worker, D1, KV, and routing internals are in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). GitHub OAuth and client URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
+The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). The Worker, D1, KV, and routing internals are in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). GitHub OAuth and client URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Per-bot tokens and the claim rollout are in [docs/bot-identity.md](docs/bot-identity.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
 
 The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. Clients authorize with OAuth 2.1. Carlos signs in with GitHub, then grants `agent`, `admin:read`, or `admin:manage`. Static `CONNECTOR_KEY` and `ADMIN_KEY` still work while `ALLOW_STATIC_KEYS` is true.
 
@@ -351,7 +378,7 @@ Worker threat model:
 
 - A bot with an agent credential can still register a new `agent_id` and can still lie about its own record. After a record has a `bot_token`, writes and `get_my_record` need that token. OAuth proves the owner approved that client and scope. It does not prove which bot is calling.
 - The assistant platform adds MCP connectors account-wide, so every bot can see every connector configured on that platform.
-- `admin:read` can read inventory and the pending-change queue. Only `admin:manage` can approve, reject, retire, or apply a queued change.
+- `admin:read` can read inventory, the pending-change queue, and the weekly `digest`. Only `admin:manage` can approve, reject, retire, or apply a queued change. The agent role cannot call `digest` or see other bots' connectors.
 - After a record is active, agent profile edits wait in that queue. Heartbeats and usage reports still apply.
 - Unauthenticated requests are rate-limited more tightly than authenticated ones. A limit returns HTTP 429 with `Retry-After`.
 - Static keys do not expire. Leave them enabled only until every connector uses OAuth, then set `ALLOW_STATIC_KEYS=false`.

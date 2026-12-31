@@ -1,6 +1,6 @@
 # Local setup
 
-This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md), [architecture](cloudflare-architecture.md), [OAuth and GitHub](cloudflare-oauth-github.md), and [costs](cloudflare-costs.md).
+This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md), [architecture](cloudflare-architecture.md), [OAuth and GitHub](cloudflare-oauth-github.md), and [costs](cloudflare-costs.md). Per-bot tokens and the claim rollout are in [Bot identity](bot-identity.md).
 
 ## Prerequisites
 
@@ -48,6 +48,9 @@ By default the SQLite database is `/workspace/rollcall-data/rollcall.db`. The em
 | `ROLLCALL_MODEL_DIR` | `/workspace/rollcall-data/models` | Local `BAAI/bge-small-en-v1.5` cache. |
 | `ROLLCALL_EMBEDDINGS` | `auto` | Set to `off` to force lexical matching. |
 | `ROLLCALL_STALE_DAYS` | `14` | Heartbeat age used by stale warnings. |
+| `ROLLCALL_CHECK_MERGE_OVERLAP` | `0.50` | `check_new_agent` overlap score at or above this recommends merge. |
+| `ROLLCALL_CHECK_EXTEND_OVERLAP` | `0.35` | `check_new_agent` overlap score at or above this recommends extend. |
+| `ROLLCALL_CHECK_EXTEND_MATCH` | unset | `check_new_agent` match score at or above this recommends extend. Unset uses the who_handles strong threshold. |
 | `ROLLCALL_ALLOW_MODEL_DOWNLOAD` | unset | Set to `1` to allow a download when a cached model is already present. |
 | `ADMIN_AGENT_IDS` | unset | Comma-separated admin bot ids. When set, admin tools require `caller_agent_id` and a key bound with `--agent-id`. |
 | `REQUIRE_BOT_TOKENS` | `true` | When true, unclaimed records cannot be written or read with `get_my_record`. Set `false` only while an existing fleet claims tokens. |
@@ -76,7 +79,7 @@ Admin keys are created from the owner's shell. The create command prints the key
 ./venv/bin/rollcall admin-key revoke --label inventory-reader
 ```
 
-- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`
+- **read**: `list_agents`, `get_agent`, `find_overlaps`, `check_new_agent`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`, `digest`
 - **manage**: all agent tools, all read tools, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, and `revoke_bot_token`
 
 Labels stay reserved after revocation. Use a new label for a replacement key. Copy the printed key into the admin connector config. Do not commit it.
@@ -163,9 +166,13 @@ These commands need shell access to the database. They do not need an admin key.
 ./venv/bin/rollcall claims reject <claim_id>
 ./venv/bin/rollcall token reissue <agent_id>
 ./venv/bin/rollcall token revoke <agent_id>
+./venv/bin/rollcall digest
+./venv/bin/rollcall digest --since 7 --format text
 ```
 
 `list --status` accepts `pending`, `active`, `rejected`, or `retired`. Exports go to stdout and contain the full inventory. Save them only to a private location, for example with `umask 077`.
+
+`rollcall digest` is the owner CLI for the same admin `digest` tool. It defaults to a 7-day window and JSON output with a short `summary` sentence a scheduled bot can relay. Use `--format text` to print only that sentence. The agent role cannot call `digest`.
 
 After a bot is active, agent `register_agent` and `update_agent` queue a pending change instead of applying it. `rollcall pending` lists those changes. Approve or reject them from the owner CLI or with a manage admin key. Heartbeats and usage reports still apply immediately. Local stdio has no rate limiting.
 
@@ -173,9 +180,9 @@ Opening the database creates `pending_agent_changes` if it is missing. The upgra
 
 ## Bot identity
 
-The first `register_agent` returns `bot_token` once. The bot saves it in private storage and sends it on later writes and `get_my_record`. Existing records without a token use `claim_agent`, owner approval after checking `verification_code`, then `collect_token` with `claim_secret`. See the Bot identity section in the README.
+The first `register_agent` returns `bot_token` once. The bot saves it in private storage and sends it on later writes and `get_my_record`. Existing records without a token use `claim_agent`, owner approval after checking `verification_code`, then `collect_token` with `claim_secret`. See [Bot identity](bot-identity.md).
 
-For a fleet that already has records, set `REQUIRE_BOT_TOKENS=false`, upgrade, have each bot claim and collect, then set `REQUIRE_BOT_TOKENS=true`. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
+For a fleet that already has records, set `REQUIRE_BOT_TOKENS=false`, upgrade, have each bot claim and collect, then set `REQUIRE_BOT_TOKENS=true`. Put the same value on every connector process. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
 
 Bot registration prompt snippet:
 
