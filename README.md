@@ -8,6 +8,7 @@ Version 0.6.0. Runs on Linux with Python 3.11 or later.
 
 - **Local stdio (Python).** Bots on this machine start `rollcall serve` and share one SQLite database. Follow [docs/local-setup.md](docs/local-setup.md).
 - **Cloudflare remote MCP.** Bots connect over HTTPS to the Worker in `cloudflare/`. Follow [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). Architecture is in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). OAuth, GitHub app setup, and connector URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Monthly cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local Worker development is covered at the end of the local setup guide.
+- **Bot identity.** Per-bot tokens, the claim flow, `REQUIRE_BOT_TOKENS`, and the fleet rollout runbook are in [docs/bot-identity.md](docs/bot-identity.md).
 
 | | Local stdio | Cloudflare Worker |
 | --- | --- | --- |
@@ -184,6 +185,8 @@ Upgrading from 0.2.0 adds the three routing columns to agents with an empty defa
 
 ## Bot identity
 
+The full write-up, enforcement settings, and rollout runbook are in [docs/bot-identity.md](docs/bot-identity.md).
+
 Hosts such as Grok Bot share one MCP connector and one OAuth sign-in across every bot. `agent_id` in a request is only a claim. A per-bot `bot_token` binds later writes and `get_my_record` to the bot that holds the token.
 
 **Issuance.** The first `register_agent` for a new `agent_id` creates the pending record and returns `bot_token` once. The token starts with `rc_bot_` and is 32 random bytes, URL-safe. The server stores only a SHA-256 hash. If `BOT_TOKEN_PEPPER` is set, the hash is SHA-256 of `pepper:token`. Comparison is constant-time. The response tells the bot to save the token in its own private storage and never in shared folders, chat, or logs. Re-registering does not return the token again.
@@ -350,7 +353,7 @@ Overlap detection compares every pair of active and pending agents, which is sui
 
 ## Cloudflare Worker
 
-The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). The Worker, D1, KV, and routing internals are in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). GitHub OAuth and client URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
+The `cloudflare/` directory is a remote MCP server for the same registry. Setup, deploy, migration, key rotation, logs, and teardown are in [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md). The Worker, D1, KV, and routing internals are in [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md). GitHub OAuth and client URLs are in [docs/cloudflare-oauth-github.md](docs/cloudflare-oauth-github.md). Cost estimates are in [docs/cloudflare-costs.md](docs/cloudflare-costs.md). Per-bot tokens and the claim rollout are in [docs/bot-identity.md](docs/bot-identity.md). Local `wrangler dev` is in [docs/local-setup.md](docs/local-setup.md).
 
 The Worker uses Streamable HTTP at `/mcp`, D1 for storage, and Workers AI `@cf/baai/bge-small-en-v1.5`. Clients authorize with OAuth 2.1. Carlos signs in with GitHub, then grants `agent`, `admin:read`, or `admin:manage`. Static `CONNECTOR_KEY` and `ADMIN_KEY` still work while `ALLOW_STATIC_KEYS` is true.
 

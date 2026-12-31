@@ -1,6 +1,6 @@
 # Local setup
 
-This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md), [architecture](cloudflare-architecture.md), [OAuth and GitHub](cloudflare-oauth-github.md), and [costs](cloudflare-costs.md).
+This guide sets up the Python rollcall server on a fresh Linux machine. Bots connect over MCP stdio. For the hosted Worker, see [Cloudflare deploy](cloudflare-deploy.md), [architecture](cloudflare-architecture.md), [OAuth and GitHub](cloudflare-oauth-github.md), and [costs](cloudflare-costs.md). Per-bot tokens and the claim rollout are in [Bot identity](bot-identity.md).
 
 ## Prerequisites
 
@@ -174,9 +174,9 @@ Opening the database creates `pending_agent_changes` if it is missing. The upgra
 
 ## Bot identity
 
-The first `register_agent` returns `bot_token` once. The bot saves it in private storage and sends it on later writes and `get_my_record`. Existing records without a token use `claim_agent`, owner approval after checking `verification_code`, then `collect_token` with `claim_secret`. See the Bot identity section in the README.
+The first `register_agent` returns `bot_token` once. The bot saves it in private storage and sends it on later writes and `get_my_record`. Existing records without a token use `claim_agent`, owner approval after checking `verification_code`, then `collect_token` with `claim_secret`. See [Bot identity](bot-identity.md).
 
-For a fleet that already has records, set `REQUIRE_BOT_TOKENS=false`, upgrade, have each bot claim and collect, then set `REQUIRE_BOT_TOKENS=true`. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
+For a fleet that already has records, set `REQUIRE_BOT_TOKENS=false`, upgrade, have each bot claim and collect, then set `REQUIRE_BOT_TOKENS=true`. Put the same value on every connector process. On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
 
 Bot registration prompt snippet:
 
