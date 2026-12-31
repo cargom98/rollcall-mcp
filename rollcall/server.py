@@ -114,11 +114,11 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     if role not in ("agent", "admin"):
         raise RollcallError("Role must be agent or admin.")
     db = store if store is not None else Store()
-    digest = None
+    admin_digest = None
     identity = None
     if role == "admin":
-        digest = admin_keys.initial_digest(os.environ.get("ROLLCALL_ADMIN_KEY"))
-        identity = db.authenticate_admin(digest)
+        admin_digest = admin_keys.initial_digest(os.environ.get("ROLLCALL_ADMIN_KEY"))
+        identity = db.authenticate_admin(admin_digest)
     instructions = (
         "Register each bot with its own platform ID and keep its inventory record current. "
         "Store account labels only, never credentials. New registrations require owner approval. "
@@ -131,7 +131,7 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     server._store = db
     if identity is not None:
         server._admin_db = db
-        server._admin_digest = digest
+        server._admin_digest = admin_digest
         server._admin_scope = identity["scope"]
         admin_binding.warn_if_unbound()
 
@@ -284,17 +284,17 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     @tool
     def approve_agent(agent_id: str) -> dict[str, Any]:
         """Approve a bot and set its status to active."""
-        return db.set_status(agent_id, "active", admin_digest=digest)
+        return db.set_status(agent_id, "active", admin_digest=admin_digest)
 
     @tool
     def reject_agent(agent_id: str) -> dict[str, Any]:
         """Reject a bot so it is excluded from routing."""
-        return db.set_status(agent_id, "rejected", admin_digest=digest)
+        return db.set_status(agent_id, "rejected", admin_digest=admin_digest)
 
     @tool
     def retire_agent(agent_id: str) -> dict[str, Any]:
         """Retire a bot while retaining its record and audit history."""
-        return db.set_status(agent_id, "retired", admin_digest=digest)
+        return db.set_status(agent_id, "retired", admin_digest=admin_digest)
 
     @tool
     def find_overlaps(threshold: float = 0.5) -> dict[str, Any]:
@@ -348,6 +348,11 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
         return db.connector_health(days)
 
     @tool
+    def digest(since: int = 7) -> dict[str, Any]:
+        """Return a compact weekly health digest: newly stale bots, connector errors, routing misses, pending work, and active bots without a token."""
+        return db.digest(since)
+
+    @tool
     def list_pending_changes(status: str | None = None) -> dict[str, Any]:
         """List queued profile changes for approved bots. Defaults to changes still waiting for owner review."""
         return {"changes": db.list_pending_changes("pending" if status is None else status)}
@@ -355,12 +360,12 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     @tool
     def approve_pending_change(change_id: int) -> dict[str, Any]:
         """Apply a queued profile change to an approved bot."""
-        return db.resolve_pending_change(change_id, "approved", admin_digest=digest)
+        return db.resolve_pending_change(change_id, "approved", admin_digest=admin_digest)
 
     @tool
     def reject_pending_change(change_id: int) -> dict[str, Any]:
         """Reject a queued profile change and leave the approved bot record unchanged."""
-        return db.resolve_pending_change(change_id, "rejected", admin_digest=digest)
+        return db.resolve_pending_change(change_id, "rejected", admin_digest=admin_digest)
 
     @tool
     def list_claims(status: str | None = None) -> dict[str, Any]:
@@ -370,22 +375,22 @@ def create_server(role: str, store: Store | None = None) -> RegistryServer:
     @tool
     def approve_claim(claim_id: int) -> dict[str, Any]:
         """Approve a bot-token claim so the bot can collect its token once."""
-        return db.resolve_claim(claim_id, "approved", admin_digest=digest)
+        return db.resolve_claim(claim_id, "approved", admin_digest=admin_digest)
 
     @tool
     def reject_claim(claim_id: int) -> dict[str, Any]:
         """Reject a bot-token claim and leave the record without a token."""
-        return db.resolve_claim(claim_id, "rejected", admin_digest=digest)
+        return db.resolve_claim(claim_id, "rejected", admin_digest=admin_digest)
 
     @tool
     def reissue_bot_token(agent_id: str) -> dict[str, Any]:
         """Revoke the current bot token and create a collectable replacement."""
-        return db.reissue_bot_token(agent_id, admin_digest=digest)
+        return db.reissue_bot_token(agent_id, admin_digest=admin_digest)
 
     @tool
     def revoke_bot_token(agent_id: str) -> dict[str, Any]:
         """Revoke the current bot token without issuing a replacement."""
-        return db.revoke_bot_token(agent_id, admin_digest=digest)
+        return db.revoke_bot_token(agent_id, admin_digest=admin_digest)
 
     return server
 
@@ -404,7 +409,7 @@ def _limit_schema(schema: dict[str, Any], limit: int, key: str) -> None:
     elif schema.get("type") == "integer":
         if key == "count":
             schema.update(minimum=1, maximum=v.MAX_COUNT)
-        elif key == "days":
+        elif key in {"days", "since"}:
             schema.update(minimum=1, maximum=v.MAX_DAYS)
         elif key in {"change_id", "claim_id"}:
             schema.update(minimum=1, maximum=1_000_000_000)

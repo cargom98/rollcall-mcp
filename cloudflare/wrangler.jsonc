@@ -59,8 +59,13 @@
     "ADMIN_AGENT_IDS": "",
     "ADMIN_KEY_AGENT_ID": "",
     "ADMIN_READ_KEY_AGENT_ID": "",
-    "REQUIRE_BOT_TOKENS": "true"
+    "REQUIRE_BOT_TOKENS": "true",
+    "ENABLE_DIGEST_CRON": "false"
   },
+  // Optional weekly digest. Leave triggers unset so the cron stays disabled.
+  // To enable later: set ENABLE_DIGEST_CRON to "true" and add
+  // "triggers": { "crons": ["0 14 * * 1"] }
+  // Do not deploy from this change.
   "secrets": {
     "required": ["CONNECTOR_KEY", "ADMIN_KEY"]
   }

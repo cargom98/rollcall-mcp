@@ -1121,6 +1121,137 @@ export class Store {
     await this.audit("admin", id, "revoke_bot_token", { revoked: true });
     return { agent_id: id, revoked: true };
   }
+
+  async digest(since: unknown = 7): Promise<Record<string, unknown>> {
+    const window = v.integer(since, "since", 1, v.MAX_DAYS);
+    const now = this.now();
+    const cutoffDate = new Date(now.getTime() - window * 86400000);
+    const cutoff = iso(cutoffDate);
+    const staleWindow = this.staleDaysValue;
+    const newlyStale = [];
+    for (const agent of ((await this.staleAgents(staleWindow)).agents as Record<string, unknown>[])) {
+      const reasons: string[] = [];
+      const currentReasons = agent.reasons as string[];
+      if (currentReasons.includes("stale_heartbeat")) {
+        const becameStale = new Date(new Date(String(agent.last_heartbeat)).getTime() + staleWindow * 86400000);
+        if (becameStale >= cutoffDate) reasons.push("stale_heartbeat");
+      }
+      if (currentReasons.includes("review_overdue")) {
+        if (String(agent.review_by) >= cutoffDate.toISOString().slice(0, 10)) reasons.push("review_overdue");
+      }
+      if (reasons.length) {
+        newlyStale.push({
+          agent_id: agent.agent_id,
+          name: agent.name,
+          status: agent.status,
+          last_heartbeat: agent.last_heartbeat,
+          review_by: agent.review_by,
+          reasons,
+          suggested_action: agent.suggested_action,
+        });
+      }
+    }
+
+    const health = (await this.connectorHealth(window)).connectors as Record<string, unknown>[];
+    const connectorsInError = health
+      .filter((item) => Number(item.errors) > 0)
+      .map((item) => ({
+        connector: item.connector,
+        status: item.status,
+        ok: item.ok,
+        errors: item.errors,
+        error_kinds: item.error_kinds,
+        affected_bots: ((item.affected_bots as { agent_id: string; name: string }[]) ?? []).map((bot) => ({
+          agent_id: bot.agent_id,
+          name: bot.name,
+        })),
+      }));
+
+    const missBots = (await this.routingMisses(window)).bots as {
+      agent_id: string;
+      name: string;
+      not_mine_count: number;
+      requests: { request: string }[];
+      hint: string;
+    }[];
+    const routingMisses = missBots.slice(0, 5).map((bot) => ({
+      agent_id: bot.agent_id,
+      name: bot.name,
+      not_mine_count: bot.not_mine_count,
+      sample_requests: bot.requests.slice(0, 3).map((row) => row.request),
+      hint: bot.hint,
+    }));
+
+    const pendingApprovals = (await this.listAgents("pending")).map((agent) => ({
+      agent_id: agent.agent_id,
+      name: agent.name,
+      section: agent.section,
+      registered_at: agent.registered_at,
+    }));
+    const pendingChanges = (await this.listPendingChanges("pending")).map((item) => ({
+      change_id: item.id,
+      agent_id: item.agent_id,
+      created_at: item.created_at,
+    }));
+    const pendingClaims = (await this.listClaims("pending")).map((item) => ({
+      claim_id: item.id,
+      agent_id: item.agent_id,
+      kind: item.kind,
+      verification_code: item.verification_code,
+      created_at: item.created_at,
+    }));
+    const missing = await this.db
+      .prepare(
+        `SELECT agent_id, name, owner, section FROM agents
+         WHERE status = 'active' AND (bot_token_hash IS NULL OR bot_token_hash = '')
+         ORDER BY section, name, agent_id`,
+      )
+      .all<{ agent_id: string; name: string; owner: string; section: string }>();
+    const missingTokens = missing.results ?? [];
+
+    const counts = {
+      newly_stale_agents: newlyStale.length,
+      connectors_in_error: connectorsInError.length,
+      routing_miss_bots: missBots.length,
+      pending_approvals: pendingApprovals.length,
+      pending_changes: pendingChanges.length,
+      pending_claims: pendingClaims.length,
+      active_without_token: missingTokens.length,
+    };
+    return {
+      generated_at: this.stamp(),
+      since_days: window,
+      since: cutoff,
+      stale_days: staleWindow,
+      counts,
+      newly_stale_agents: newlyStale.slice(0, 20),
+      connectors_in_error: connectorsInError.slice(0, 20),
+      routing_misses: routingMisses,
+      pending_approvals: pendingApprovals.slice(0, 20),
+      pending_changes: pendingChanges.slice(0, 20),
+      pending_claims: pendingClaims.slice(0, 20),
+      active_without_token: missingTokens.slice(0, 20),
+      summary: digestSummary(window, counts),
+    };
+  }
+}
+
+function digestSummary(since: number, counts: Record<string, number>): string {
+  const parts: [number, string, string][] = [
+    [counts.newly_stale_agents, "newly stale bot", "newly stale bots"],
+    [counts.connectors_in_error, "connector in error", "connectors in error"],
+    [counts.routing_miss_bots, "routing-miss bot", "routing-miss bots"],
+    [counts.pending_approvals, "pending approval", "pending approvals"],
+    [counts.pending_changes, "pending change", "pending changes"],
+    [counts.pending_claims, "pending claim", "pending claims"],
+    [counts.active_without_token, "active bot without a token", "active bots without a token"],
+  ];
+  const items = parts
+    .filter(([count]) => count)
+    .map(([count, singular, plural]) => `${count} ${count === 1 ? singular : plural}`);
+  const prefix = `Rollcall digest for the last ${since} day${since === 1 ? "" : "s"}`;
+  if (!items.length) return `${prefix}: nothing needs attention.`;
+  return `${prefix}: ${items.join(", ")}.`;
 }
 
 function staleAction(agent: AgentRecord, reasons: string[]): string {

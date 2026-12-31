@@ -211,6 +211,12 @@ After a successful deploy you can check auth and tool lists without printing key
 
 To turn static keys back on during a rollback, set `ALLOW_STATIC_KEYS=true` and redeploy.
 
+## Weekly digest
+
+Admin connectors with `admin:read` or `admin:manage` can call `digest`. Optional `since` is a day window and defaults to 7. The agent role cannot call it.
+
+A Cron Trigger is optional and disabled by default. `wrangler.jsonc` has no `triggers.crons`, and `ENABLE_DIGEST_CRON` is `"false"`. To schedule it later, set `ENABLE_DIGEST_CRON` to `"true"`, add a cron such as `"0 14 * * 1"`, and deploy. The scheduled handler logs only the short summary sentence. Do not put keys in that log.
+
 ## Logs
 
 ```sh

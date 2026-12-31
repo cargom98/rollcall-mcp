@@ -10,6 +10,8 @@ ADMIN_KEY=replace-with-a-local-admin-key
 # Require bot tokens for records that already have one, and refuse unclaimed
 # legacy records until they claim. Default true. Set false only during rollout.
 # REQUIRE_BOT_TOKENS=true
+# Optional digest cron. Leave false unless a cron trigger is also configured.
+# ENABLE_DIGEST_CRON=false
 # Optional pepper mixed into token hashes. Leave unset unless both sides share it.
 # BOT_TOKEN_PEPPER=
 SESSION_SECRET=replace-with-a-long-random-session-secret

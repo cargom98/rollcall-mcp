@@ -121,6 +121,7 @@ const KNOWN_FIELDS = new Set([
   "agent_id",
   "count",
   "days",
+  "since",
   "threshold",
   "merge_threshold",
   "extend_threshold",

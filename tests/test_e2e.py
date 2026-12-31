@@ -20,7 +20,7 @@ ADMIN_TOOLS = {
     "routing_misses", "connector_health",
     "list_pending_changes", "approve_pending_change", "reject_pending_change",
     "list_claims", "approve_claim", "reject_claim",
-    "reissue_bot_token", "revoke_bot_token", "check_new_agent",
+    "reissue_bot_token", "revoke_bot_token", "check_new_agent", "digest",
 }
 
 

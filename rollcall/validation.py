@@ -139,7 +139,7 @@ SECRET_COMPACT = (
     "connectionstring", "sessionid",
 )
 KNOWN_FIELDS = set(TEXT_LIMITS) | set(PROFILE_FIELDS) | {
-    "agent_id", "count", "days", "threshold", "status", "format",
+    "agent_id", "count", "days", "since", "threshold", "status", "format",
     "outcome", "error_kind", "change_id", "caller_agent_id", "admin_agent_id",
     "bot_token", "claim_secret", "note", "claim_id",
 }

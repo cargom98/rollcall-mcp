@@ -17,6 +17,7 @@ declare namespace Cloudflare {
     ADMIN_KEY_AGENT_ID?: string;
     ADMIN_READ_KEY_AGENT_ID?: string;
     REQUIRE_BOT_TOKENS?: string;
+    ENABLE_DIGEST_CRON?: string;
     BOT_TOKEN_PEPPER?: string;
     ROLLCALL_CHECK_MERGE_OVERLAP?: string;
     ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
@@ -36,6 +37,7 @@ interface Env {
   ADMIN_KEY_AGENT_ID?: string;
   ADMIN_READ_KEY_AGENT_ID?: string;
   REQUIRE_BOT_TOKENS?: string;
+  ENABLE_DIGEST_CRON?: string;
   BOT_TOKEN_PEPPER?: string;
   ROLLCALL_CHECK_MERGE_OVERLAP?: string;
   ROLLCALL_CHECK_EXTEND_OVERLAP?: string;

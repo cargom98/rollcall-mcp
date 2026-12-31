@@ -54,7 +54,7 @@ ADMIN = AGENT | {
     "export_inventory", "routing_misses", "connector_health",
     "list_pending_changes", "approve_pending_change", "reject_pending_change",
     "list_claims", "approve_claim", "reject_claim",
-    "reissue_bot_token", "revoke_bot_token",
+    "reissue_bot_token", "revoke_bot_token", "digest",
 }
 
 def post(key=None):

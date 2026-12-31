@@ -15,7 +15,7 @@ tools_list:
       - claim_agent
       - collect_token
   admin_read:
-    count: 12
+    count: 13
     tools:
       - list_agents
       - get_agent
@@ -29,8 +29,9 @@ tools_list:
       - list_pending_changes
       - list_claims
       - check_new_agent
+      - digest
   admin_manage:
-    count: 30
+    count: 31
     tools:
       - register_agent
       - update_agent
@@ -53,6 +54,7 @@ tools_list:
       - list_pending_changes
       - list_claims
       - check_new_agent
+      - digest
       - approve_agent
       - reject_agent
       - retire_agent
@@ -126,6 +128,9 @@ tools:
   check_new_agent:
     scopes: [admin_read, admin_manage]
     required: [name, description]
+  digest:
+    scopes: [admin_read, admin_manage]
+    required: []
   approve_agent:
     scopes: [admin_manage]
     required: [agent_id]
@@ -691,3 +696,37 @@ scenarios:
         expect:
           changes.0.agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
           changes.0.status: pending
+  - name: admin digest is hidden from agents
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: digest-bot
+          name: Digest Bot
+          purpose: Cover weekly digest contract checks.
+          owner: Owner
+          section: GM
+          connectors: [gmail]
+          accounts: [Owner Gmail]
+        expect:
+          created: true
+          agent.status: pending
+      - scope: agent
+        tool: digest
+        args: {}
+        expect:
+          error: true
+      - scope: admin_read
+        tool: digest
+        args:
+          since: 7
+        expect:
+          since_days: 7
+          counts.pending_approvals: 1
+          pending_approvals.0.agent_id: digest-bot
+      - scope: admin_manage
+        tool: digest
+        args: {}
+        expect:
+          since_days: 7
+          counts.pending_approvals: 1
