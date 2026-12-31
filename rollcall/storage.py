@@ -1411,7 +1411,38 @@ class Store(AdminKeys):
         outcomes = {"mine": 0, "not_mine": 0, "partial": 0}
         for row in rows:
             outcomes[row["outcome"]] += 1
-        return {"days": days, "since": cutoff, "feedback_counts": outcomes, "bots": bots}
+        from .miss_import import confirmed_from_feedback
+
+        return {
+            "days": days,
+            "since": cutoff,
+            "feedback_counts": outcomes,
+            "bots": bots,
+            "confirmed": confirmed_from_feedback(rows),
+        }
+
+    def confirmed_routing_misses(self, days: int | None = None) -> dict[str, Any]:
+        from .miss_import import confirmed_from_feedback
+
+        params: tuple[Any, ...] = ()
+        where = ""
+        since = None
+        window = None
+        if days is not None:
+            window = v.integer(days, "days", 1, v.MAX_DAYS)
+            since = (self.now() - timedelta(days=window)).isoformat(timespec="microseconds")
+            where = "WHERE f.created_at >= ?"
+            params = (since,)
+        with self.transaction() as conn:
+            rows = [dict(r) for r in conn.execute(
+                f"""
+                SELECT f.agent_id, a.name, f.request, f.outcome, f.created_at
+                FROM route_feedback f JOIN agents a ON a.agent_id = f.agent_id
+                {where} ORDER BY f.id
+                """,
+                params,
+            )]
+        return {"days": window, "since": since, "confirmed": confirmed_from_feedback(rows)}
 
     def connector_health(self, days: int = 7) -> dict[str, Any]:
         days = v.integer(days, "days", 1, v.MAX_DAYS)

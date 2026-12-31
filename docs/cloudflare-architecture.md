@@ -41,6 +41,8 @@ flowchart LR
 
 Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall", transport: "mcp-streamable-http" }`.
 
+`GET /export/routing-misses` is an admin-only read of confirmed routing misses for `rollcall eval --import-misses`. It requires an `admin:read` or `admin:manage` Bearer token (OAuth or a static admin key). Agent credentials receive HTTP 403. Optional `days` defaults to 3650. The JSON body matches the `confirmed` list on `routing_misses`.
+
 ## Request path
 
 1. `enforceRateLimit` reads `Authorization`. No Bearer token uses the unauthenticated IP limiter (20 requests / 60 seconds). A Bearer token uses the IP limiter and the credential-hash limiter (300 / 60 seconds each).
@@ -48,6 +50,7 @@ Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall
 3. Unauthenticated `/mcp` returns 401 with `WWW-Authenticate` that points at `/.well-known/oauth-protected-resource`. The advertised resource is `{origin}/mcp`.
 4. A valid OAuth access token, or a static key while `ALLOW_STATIC_KEYS` is not `false`, becomes a scope: `agent`, `admin:read`, or `admin:manage`.
 5. `handleMcp` builds a D1 `Store` and an MCP server that registers only the tools for that scope.
+6. `GET /export/routing-misses` is handled outside `/mcp`. It still requires an admin credential and never returns data to the agent role.
 
 The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See [Bot identity](bot-identity.md).
 

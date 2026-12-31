@@ -87,7 +87,7 @@ export const DATA_CLASSES = [
 const UUID_RE =
   /(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
 
-const PREFIXES = [
+export const PREFIXES = [
   /(?<![A-Za-z0-9])(?:sk|rk|pk|whsec)[-_](?:live[-_]|test[-_]|proj[-_]|ant[-_])?[A-Za-z0-9_-]+/i,
   /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9_]*/i,
   /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]*/i,

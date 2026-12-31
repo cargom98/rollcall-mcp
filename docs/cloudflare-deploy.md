@@ -167,6 +167,8 @@ Connect with `admin:manage` and call `approve_agent` for each pending `agent_id`
 
 There is no Worker equivalent of `rollcall approve`. That CLI command talks only to the local SQLite database.
 
+To turn Cloudflare routing misses into eval candidates, call admin `routing_misses` or `GET /export/routing-misses` with an admin credential, then run `rollcall eval --import-misses --from-export` or `--from-worker`. Agent credentials cannot read that export.
+
 ## Rotate keys
 
 ```sh

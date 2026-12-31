@@ -155,6 +155,8 @@ These commands need shell access to the database. They do not need an admin key.
 ./venv/bin/rollcall export --format md
 ./venv/bin/rollcall eval
 ./venv/bin/rollcall eval --verbose
+./venv/bin/rollcall eval --import-misses
+./venv/bin/rollcall eval --promote-candidates
 ./venv/bin/rollcall pending
 ./venv/bin/rollcall pending --status approved
 ./venv/bin/rollcall pending approve <change_id>
@@ -218,9 +220,11 @@ This binding stops accidental or misrouted admin use and writes an audit row whe
 ```sh
 ./venv/bin/pytest -q
 ./venv/bin/rollcall eval --verbose
+./venv/bin/rollcall eval --import-misses
+./venv/bin/rollcall eval --promote-candidates
 ```
 
-Tests use temporary databases. The 0.3.0 hybrid eval on `evals/routing.yaml` is 96.7% top-1. The regression floor is 93.3%.
+Tests use temporary databases. The 0.3.0 hybrid eval on `evals/routing.yaml` is 96.7% top-1. The regression floor is 93.3%. `--import-misses` writes reviewable candidates and does not change `routing.yaml`. Promote only after mapping `expected` to a fixture name.
 
 ## Local Worker development
 
