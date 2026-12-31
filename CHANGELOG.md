@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Read-only admin dashboard at Worker `GET /admin`, gated by the GitHub owner session or an `admin:read` / `admin:manage` Bearer token. Agent credentials receive 403. The page shows agents by section and owner, token state without token values, overlap clusters, blast radius per connector, and access vs use, with a strict Content-Security-Policy.
+- Local owner CLI `rollcall dashboard --out file.html`, which writes the same view from the SQLite inventory.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

@@ -1138,6 +1138,22 @@ class Store(AdminKeys):
             "pending_approvals": by_status.get("pending", 0),
         }
 
+    def token_states(self) -> dict[str, str]:
+        """Return issued, revoked, or none for each agent. Never returns hashes or token values."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT agent_id, bot_token_hash, bot_token_revoked_at FROM agents"
+            )
+            states: dict[str, str] = {}
+            for row in rows:
+                if row["bot_token_hash"]:
+                    states[row["agent_id"]] = "issued"
+                elif row["bot_token_revoked_at"]:
+                    states[row["agent_id"]] = "revoked"
+                else:
+                    states[row["agent_id"]] = "none"
+            return states
+
     def list_agents(self, status: str | None = None, section: str | None = None) -> list[dict[str, Any]]:
         clauses = []
         params: list[str] = []

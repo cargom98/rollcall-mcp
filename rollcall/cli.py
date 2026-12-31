@@ -29,6 +29,8 @@ def parser() -> argparse.ArgumentParser:
     listing.add_argument("--section")
     export = sub.add_parser("export", help="Export the full inventory to stdout.")
     export.add_argument("--format", choices=("md", "json"), default="json")
+    dashboard = sub.add_parser("dashboard", help="Write a read-only HTML dashboard from local data.")
+    dashboard.add_argument("--out", required=True, help="Output HTML file path.")
     keys = sub.add_parser("admin-key", help="Create, list, or revoke admin keys (owner shell only).")
     key_sub = keys.add_subparsers(dest="key_command", required=True)
     create = key_sub.add_parser("create", help="Create a key and print it once to stdout.")
@@ -112,6 +114,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "export":
             output = store.export(args.format)
             print(output, end='' if output.endswith(chr(10)) else chr(10))
+        elif args.command == "dashboard":
+            from .dashboard import write_dashboard
+
+            write_dashboard(store, args.out)
+            print(f"Wrote dashboard to {args.out}.")
         elif args.command == "pending":
             if args.action is None:
                 if args.change_id is not None:

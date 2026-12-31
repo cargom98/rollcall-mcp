@@ -41,6 +41,8 @@ flowchart LR
 
 Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall", transport: "mcp-streamable-http" }`.
 
+The read-only admin dashboard is `GET /admin`. It is not an MCP tool. The Worker requires the GitHub owner session or an admin Bearer token, and it refuses the agent role. Access Bypass on `workers.dev` does not open this page.
+
 ## Request path
 
 1. `enforceRateLimit` reads `Authorization`. No Bearer token uses the unauthenticated IP limiter (20 requests / 60 seconds). A Bearer token uses the IP limiter and the credential-hash limiter (300 / 60 seconds each).
@@ -48,6 +50,7 @@ Health is `GET /health` and `GET /`. Both return `{ ok: true, service: "rollcall
 3. Unauthenticated `/mcp` returns 401 with `WWW-Authenticate` that points at `/.well-known/oauth-protected-resource`. The advertised resource is `{origin}/mcp`.
 4. A valid OAuth access token, or a static key while `ALLOW_STATIC_KEYS` is not `false`, becomes a scope: `agent`, `admin:read`, or `admin:manage`.
 5. `handleMcp` builds a D1 `Store` and an MCP server that registers only the tools for that scope.
+6. `GET /admin` is handled outside `/mcp`. Unauthenticated browsers start GitHub owner login. Admin Bearer tokens (`admin:read` or `admin:manage`) can fetch the HTML. Agent tokens receive 403.
 
 The Worker does not bind the OAuth client to an `agent_id`. After a record has a `bot_token`, writes and `get_my_record` require that token. See Bot identity in the README.
 

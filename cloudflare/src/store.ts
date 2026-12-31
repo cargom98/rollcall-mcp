@@ -449,6 +449,20 @@ export class Store {
     return { agent: record, usage: usage.results ?? [], recent_audit: recent };
   }
 
+  /** issued, revoked, or none for each agent. Never returns hashes or token values. */
+  async tokenStates(): Promise<Record<string, "issued" | "revoked" | "none">> {
+    const rows = await this.db
+      .prepare("SELECT agent_id, bot_token_hash, bot_token_revoked_at FROM agents")
+      .all<{ agent_id: string; bot_token_hash: string | null; bot_token_revoked_at: string | null }>();
+    const states: Record<string, "issued" | "revoked" | "none"> = {};
+    for (const row of rows.results ?? []) {
+      if (row.bot_token_hash) states[row.agent_id] = "issued";
+      else if (row.bot_token_revoked_at) states[row.agent_id] = "revoked";
+      else states[row.agent_id] = "none";
+    }
+    return states;
+  }
+
   async listAgents(status?: string | null, section?: string | null): Promise<AgentRecord[]> {
     const clauses: string[] = [];
     const params: string[] = [];

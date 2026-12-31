@@ -7,6 +7,7 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import { parseAdminAgentIds } from "./admin-binding";
 import { isScope, resolveStaticKey, scopeFromList, SCOPES } from "./auth";
+import { handleDashboard } from "./dashboard";
 import { handleMcp } from "./mcp-handler";
 import { finishGithubLogin, ownerProps, requireOwner } from "./owner";
 import type { AuthProps, Scope } from "./types";
@@ -130,6 +131,7 @@ const defaultHandler = {
     if (url.pathname === "/callback") return finishGithubLogin(request, env);
     if (url.pathname === "/authorize" && request.method === "GET") return authorizeGet(request, env);
     if (url.pathname === "/authorize" && request.method === "POST") return authorizePost(request, env);
+    if (url.pathname === "/admin" || url.pathname === "/admin/") return handleDashboard(request, env);
     return new Response("Not found", { status: 404 });
   },
 };
