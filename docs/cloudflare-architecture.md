@@ -92,6 +92,8 @@ If Workers AI is unavailable, matching falls back to BM25 and the response inclu
 
 After a bot is `active`, an agent-scope `register_agent` or `update_agent` does not change the live row. The Worker writes a pending change with old and new values. A newer agent edit marks the previous pending row `superseded`. `heartbeat` and `report_usage` still apply immediately. Pending, rejected, and retired records can still be updated by the agent role. Agent calls cannot change `status`.
 
+`check_new_agent` (`admin:read` and `admin:manage`) is a read-only pre-creation check. It reuses the hybrid ranker and the overlap formula, includes pending bots, and recommends create, extend, or merge. Thresholds come from `ROLLCALL_CHECK_MERGE_OVERLAP`, `ROLLCALL_CHECK_EXTEND_OVERLAP`, and `ROLLCALL_CHECK_EXTEND_MATCH`, or from the call arguments. The agent scope cannot list or call it.
+
 Admin review:
 
 - `list_pending_changes` (`admin:read` and `admin:manage`)

@@ -15,6 +15,17 @@ import {
 import { embedCached, embedWithAi, type EmbedFn } from "./embeddings";
 import { RollcallError } from "./errors";
 import { document, qualityHints, rank, staleDays } from "./matching";
+import {
+  MATCH_FORMULA,
+  OVERLAP_FORMULA,
+  assembleMatches,
+  overlapAgainstProposed,
+  parseProposal,
+  rankingCandidates,
+  rankingRequest,
+  recommend,
+  resolveMatchThreshold,
+} from "./precheck";
 import { blast, blastWeights, overlaps, tokenize } from "./similarity";
 import type { AgentRecord, Role, Routine } from "./types";
 import * as v from "./validation";
@@ -66,6 +77,11 @@ export class Store {
   clock: () => Date;
   requireTokens: boolean;
   tokenPepper: string;
+  checkEnv: {
+    ROLLCALL_CHECK_MERGE_OVERLAP?: string;
+    ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
+    ROLLCALL_CHECK_EXTEND_MATCH?: string;
+  };
 
   constructor(opts: {
     db: D1Database;
@@ -75,6 +91,9 @@ export class Store {
     clock?: () => Date;
     requireBotTokens?: string;
     botTokenPepper?: string;
+    checkMergeOverlap?: string;
+    checkExtendOverlap?: string;
+    checkExtendMatch?: string;
   }) {
     this.db = opts.db;
     this.ai = opts.ai ?? null;
@@ -83,6 +102,11 @@ export class Store {
     this.clock = opts.clock ?? (() => new Date());
     this.requireTokens = requireBotTokens(opts.requireBotTokens);
     this.tokenPepper = opts.botTokenPepper ?? "";
+    this.checkEnv = {
+      ROLLCALL_CHECK_MERGE_OVERLAP: opts.checkMergeOverlap,
+      ROLLCALL_CHECK_EXTEND_OVERLAP: opts.checkExtendOverlap,
+      ROLLCALL_CHECK_EXTEND_MATCH: opts.checkExtendMatch,
+    };
   }
 
   now(): Date {
@@ -528,6 +552,101 @@ export class Store {
       mode: mode === "hybrid" && !vectors ? "auto" : mode,
       staleDays: this.staleDaysValue,
     });
+  }
+
+  async rankAgents(
+    agents: AgentRecord[],
+    request: string,
+    mode: "auto" | "lexical" | "hybrid" = "auto",
+  ): Promise<Record<string, unknown>> {
+    const feedback = await this.feedback();
+    const health = await this.health();
+    let vectors: number[][] | null = null;
+    if (mode !== "lexical") {
+      const active = agents.filter((a) => a.status === "active");
+      const texts = [request];
+      for (const agent of active) {
+        texts.push(document(agent));
+        texts.push(...(agent.example_requests ?? []));
+      }
+      texts.push(...feedback.map((f) => f.request));
+      vectors = active.length ? await this.embedTexts(texts) : await this.embedTexts([request]);
+    }
+    return rank({
+      agents,
+      request,
+      vectors,
+      feedback,
+      health,
+      now: this.now(),
+      mode: mode === "hybrid" && !vectors ? "auto" : mode,
+      staleDays: this.staleDaysValue,
+    });
+  }
+
+  async checkNewAgent(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const proposal = parseProposal(
+      {
+        name: args.name,
+        description: args.description,
+        handles: args.handles,
+        does_not_handle: args.does_not_handle,
+        merge_threshold: args.merge_threshold,
+        extend_threshold: args.extend_threshold,
+        match_threshold: args.match_threshold,
+      },
+      this.checkEnv,
+    );
+    const request = rankingRequest(proposal);
+    const agents = await this.all();
+    const records = new Map(
+      agents.filter((a) => a.status === "active" || a.status === "pending").map((a) => [a.agent_id, a]),
+    );
+    const ranked = await this.rankAgents(rankingCandidates(agents), request);
+    const overlapById = overlapAgainstProposed(agents, proposal);
+    const extra: Record<string, unknown>[] = [];
+    const rankedIds = new Set(((ranked.matches as { agent_id: string }[]) ?? []).map((m) => m.agent_id));
+    for (const [aid, overlap] of Object.entries(overlapById)) {
+      if (rankedIds.has(aid) || Number(overlap.score ?? 0) < proposal.extend_overlap) continue;
+      const agent = records.get(aid);
+      if (!agent) continue;
+      const one = await this.rankAgents(rankingCandidates([agent]), request);
+      extra.push(...((one.matches as Record<string, unknown>[]) ?? []));
+    }
+    const matches = assembleMatches(
+      (ranked.matches as Record<string, unknown>[]) ?? [],
+      extra,
+      records,
+      overlapById,
+      proposal.extend_overlap,
+    );
+    const matching = String(ranked.matching ?? "lexical");
+    const extendMatch = resolveMatchThreshold(proposal.extend_match, matching);
+    const decision = recommend(matches, {
+      merge_overlap: proposal.merge_overlap,
+      extend_overlap: proposal.extend_overlap,
+      extend_match: extendMatch,
+    });
+    const result: Record<string, unknown> = {
+      proposed: {
+        name: proposal.name,
+        description: proposal.description,
+        handles: proposal.handles,
+        does_not_handle: proposal.does_not_handle,
+      },
+      matching,
+      match_formula: MATCH_FORMULA,
+      overlap_formula: OVERLAP_FORMULA,
+      thresholds: {
+        merge_overlap: proposal.merge_overlap,
+        extend_overlap: proposal.extend_overlap,
+        extend_match: extendMatch,
+      },
+      matches,
+      ...decision,
+    };
+    if (ranked.matching_note) result.matching_note = ranked.matching_note;
+    return result;
   }
 
   async findOverlaps(threshold: unknown = 0.5): Promise<Record<string, unknown>> {

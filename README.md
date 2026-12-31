@@ -91,7 +91,7 @@ Create keys from the owner's shell:
     /workspace/rollcall/venv/bin/rollcall admin-key list
     /workspace/rollcall/venv/bin/rollcall admin-key revoke --label inventory-reader
 
-- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, and list_pending_changes.
+- **read**: exposes list_agents, get_agent, find_overlaps, check_new_agent, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, list_pending_changes, and list_claims.
 - **manage**: exposes all agent tools plus all read tools, and approve_agent, reject_agent, retire_agent, approve_pending_change, and reject_pending_change.
 
 The create command prints the new key once, to stdout. Copy it directly into the connector's private configuration. The database stores only its SHA-256 hash, along with the label, scope, creation time, last-used time, and revocation time. A lost key cannot be recovered; revoke it and create another. Listing keys shows labels, scopes, and timestamps only.
@@ -149,6 +149,7 @@ The client should send only the fields it intends to set. Null values are reject
 | reject_agent(agent_id) | Sets status to rejected. |
 | retire_agent(agent_id) | Sets status to retired. Retains the record; does not revoke the bot's actual access. |
 | find_overlaps(threshold=0.5) | Compares active and pending agents. Returns pairs whose score is at least the threshold and greater than zero, each with shared_terms, shared connectors and accounts, and a recommendation (merge, split responsibilities, or fine) with a one-sentence why. |
+| check_new_agent(name, description, handles?, does_not_handle?, merge_threshold?, extend_threshold?, match_threshold?) | Read-only pre-creation check. Ranks existing active and pending bots with the who_handles hybrid score, scores overlap with the find_overlaps formula, and recommends create, extend, or merge. Does not register or update any bot. Admin read and manage only. |
 | access_vs_use(days=30) | For active and pending agents, flags declared connectors with no reported usage in the window and connectors used in the window but not declared. Adds concrete actions, such as "Remove connector X from bot Y (declared, no use in 30 days)" and "Declare connector Z on bot Y (used but undeclared)". |
 | stale_agents(days=14) | Returns non-retired agents whose last heartbeat is more than days old or whose review date is before today (UTC), each with a suggested_action. |
 | blast_radius() | Scores active and pending agents, highest first, and returns the weights. Each bot includes a factors list (data classes, external sending, spending, connectors) whose points add up to its score. |
@@ -277,23 +278,41 @@ Blast radius ranges from 0 to 100:
 
 Data points are capped at 30 and connector points at 30. Scores 0–29 are low, 30–59 medium, and 60–100 high. This is a prioritization heuristic based on self-reported data.
 
+## Pre-creation check
+
+`check_new_agent` is an admin read tool. Call it before registering a new bot. It does not write inventory rows.
+
+Inputs: proposed `name` and `description` (the purpose, one or two sentences), optional `handles` (example requests, same limits as `example_requests`), and optional `does_not_handle`.
+
+The tool builds a routing request from the name, description, and handles, then calls the existing `who_handles` ranker (0.20 BM25 + 0.80 semantic). Pending bots are included by scoring them with that same ranker. Each returned bot also gets a `find_overlaps` score against the proposal. The proposal has no connectors or accounts, so the overlap score is `0.7 ×` purpose cosine.
+
+Default recommendation thresholds, overridable per call or with environment variables:
+
+| Decision | Default | Environment variable | Call argument |
+| --- | --- | --- | --- |
+| merge | overlap ≥ 0.50 | `ROLLCALL_CHECK_MERGE_OVERLAP` | `merge_threshold` |
+| extend | overlap ≥ 0.35, or match ≥ the who_handles strong threshold (0.346 hybrid, 0.231 lexical) | `ROLLCALL_CHECK_EXTEND_OVERLAP`, `ROLLCALL_CHECK_EXTEND_MATCH` | `extend_threshold`, `match_threshold` |
+| create | neither merge nor extend | | |
+
+`extend_threshold` must be less than or equal to `merge_threshold`. The response includes the thresholds used, ranked matches with `match_score` and `overlap_score`, `recommendation`, `target_agent_id`, `why`, and `next_step`. The agent role cannot list or call this tool.
+
 ## Input limits
 
 | Field | Limit |
 | --- | --- |
 | agent_id | 128 characters; letters, digits, dots, underscores, colons, hyphens |
 | name, routine name | 120 characters |
-| purpose | 500 characters, one or two sentences |
+| purpose, description | 500 characters, one or two sentences |
 | owner, account label | 120 characters |
 | section | 60 characters |
 | connector, tool, routine schedule | 100, 100, and 120 characters respectively |
-| lists | 50 items each; data_classes at most 7; example_requests and does_not_handle at most 10; keywords at most 30 |
+| lists | 50 items each; data_classes at most 7; example_requests, handles, and does_not_handle at most 10; keywords at most 30 |
 | error_kind | 120 characters |
 | review_by | 10 characters, YYYY-MM-DD |
 | who_handles request | 1,000 characters |
 | usage count | 1–1,000,000 per report |
 | days | 1–3,650 |
-| overlap threshold | 0–1 |
+| overlap threshold, merge_threshold, extend_threshold, match_threshold | 0–1 |
 | entire request | 32,000 characters of text |
 
 Text fields must be single-line. Unknown fields and incorrect types are rejected. Duplicate list items are removed. Values that look like secrets and field names that refer to credentials are rejected, and rejected values are not written to the database or logs.

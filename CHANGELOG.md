@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Admin read tool `check_new_agent` on the local server and the Cloudflare Worker. It takes a proposed name and description, optional handles and does_not_handle lists, and returns ranked existing active and pending bots, who_handles match scores, find_overlaps scores, and a create, extend, or merge recommendation. It does not write inventory rows.
+- Configurable recommendation thresholds: `ROLLCALL_CHECK_MERGE_OVERLAP` (default 0.50), `ROLLCALL_CHECK_EXTEND_OVERLAP` (default 0.35), and `ROLLCALL_CHECK_EXTEND_MATCH` (default: the who_handles strong threshold). Call arguments `merge_threshold`, `extend_threshold`, and `match_threshold` override those defaults.
+
+### Changed
+- Admin read tools/list is 12. Admin manage is 30.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

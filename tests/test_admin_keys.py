@@ -29,7 +29,7 @@ READ = {
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health", "list_pending_changes",
-    "list_claims",
+    "list_claims", "check_new_agent",
 }
 MANAGE = {
     "approve_agent", "reject_agent", "retire_agent",
@@ -81,6 +81,11 @@ def args_for(name):
         return {"claim_id": 1}
     if name in {"reissue_bot_token", "revoke_bot_token"}:
         return {"agent_id": "missing-bot"}
+    if name == "check_new_agent":
+        return {
+            "name": "Pool Helper",
+            "description": "Monitor the swimming pool temperature and chemistry.",
+        }
     return {"agent_id": "pool"} if name in STATUS | {"get_agent"} else {}
 
 
