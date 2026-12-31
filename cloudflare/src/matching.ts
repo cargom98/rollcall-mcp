@@ -183,6 +183,12 @@ function similarRequests(a: Set<string>, b: Set<string>): number {
   return inter / new Set([...a, ...b]).size;
 }
 
+export type StoredRouting = {
+  tokens?: string[];
+  document?: number[] | null;
+  examples?: number[][];
+};
+
 export type RankInput = {
   agents: AgentRecord[];
   request: string;
@@ -192,25 +198,41 @@ export type RankInput = {
   now?: Date;
   mode?: "auto" | "lexical" | "hybrid";
   staleDays?: number;
+  stored?: Record<string, StoredRouting> | null;
+  ftsHits?: Set<string> | null;
 };
+
+function storedReady(active: AgentRecord[], stored: Record<string, StoredRouting> | null | undefined): boolean {
+  if (!stored) return false;
+  for (const agent of active) {
+    const item = stored[agent.agent_id];
+    if (!item?.document) return false;
+    if ((item.examples ?? []).length !== (agent.example_requests ?? []).length) return false;
+  }
+  return true;
+}
 
 export function rank(input: RankInput): Record<string, unknown> {
   const mode = input.mode ?? "auto";
   const active = input.agents.filter((a) => a.status === "active");
   const queryTokens = tokenize(input.request);
-  const vectors = mode === "lexical" ? null : input.vectors ?? null;
-  const matching = vectors ? "hybrid" : "lexical";
   const past = input.feedback ?? [];
-  const docs = active.map(lexicalDocumentTokens);
-  const bm25 = new BM25(docs);
-  const norm = queryTokens.length ? bm25.selfScore(queryTokens) : 0;
-  const requestSet = new Set(queryTokens);
-  const days = input.staleDays ?? DEFAULT_STALE_DAYS;
-  const cutoff = input.now ? new Date(input.now.getTime() - days * 86400000) : null;
-
+  let vectors = mode === "lexical" ? null : input.vectors ?? null;
   let layout: [number, number][] = [];
   let pastStart = 0;
-  if (vectors) {
+  if (mode !== "lexical" && storedReady(active, input.stored) && input.vectors?.[0]) {
+    vectors = [input.vectors[0]];
+    for (const agent of active) {
+      const item = input.stored![agent.agent_id];
+      const start = vectors.length;
+      vectors.push(item.document!);
+      const examples = item.examples ?? [];
+      vectors.push(...examples);
+      layout.push([start, examples.length]);
+    }
+    pastStart = vectors.length;
+    vectors.push(...input.vectors.slice(1));
+  } else if (vectors) {
     let cursor = 1;
     layout = active.map((agent) => {
       const start = cursor;
@@ -220,6 +242,13 @@ export function rank(input: RankInput): Record<string, unknown> {
     });
     pastStart = cursor;
   }
+  const matching = vectors ? "hybrid" : "lexical";
+  const docs = active.map((agent) => input.stored?.[agent.agent_id]?.tokens ?? lexicalDocumentTokens(agent));
+  const bm25 = new BM25(docs);
+  const norm = queryTokens.length ? bm25.selfScore(queryTokens) : 0;
+  const requestSet = new Set(queryTokens);
+  const days = input.staleDays ?? DEFAULT_STALE_DAYS;
+  const cutoff = input.now ? new Date(input.now.getTime() - days * 86400000) : null;
 
   type Scored = {
     agent: AgentRecord;
@@ -238,7 +267,8 @@ export function rank(input: RankInput): Record<string, unknown> {
 
   for (let index = 0; index < active.length; index++) {
     const agent = active[index];
-    const raw = queryTokens.length ? bm25.score(index, queryTokens) : 0;
+    let raw = queryTokens.length ? bm25.score(index, queryTokens) : 0;
+    if (input.ftsHits && queryTokens.length && !input.ftsHits.has(agent.agent_id)) raw = 0;
     const lexical = norm > 0 ? Math.min(1, raw / norm) : 0;
     const docTokens = new Set(docs[index]);
     const matched = [...requestSet].filter((t) => docTokens.has(t)).sort();

@@ -65,6 +65,9 @@ Migrations live in `cloudflare/migrations/`. `./deploy.sh` applies them with `wr
 | `usage_outcomes` | One row per usage report that included `ok` or `error`. |
 | `route_feedback` | `mine` / `not_mine` / `partial` for later routing. |
 | `embedding_cache` | Vectors keyed by model and SHA-256 of the text. D1 stores JSON arrays. |
+| `agent_routing` | Per-agent content hash, BM25 tokens, and document/example vectors. |
+| `agent_fts` | FTS5 index of the stemmed routing tokens. |
+| `routing_meta` | Index generation and backfill flag. |
 
 Admin keys are Worker secrets, not D1 rows. Local `admin_keys` are not copied by `./migrate.sh`.
 
@@ -74,7 +77,9 @@ Admin keys are Worker secrets, not D1 rows. Local `admin_keys` are not copied by
 
 **`0004_claim_secrets.sql`** adds `claim_secret_hash` and `verification_code` on `bot_claims`.
 
-`who_handles` runs `SELECT * FROM agents` and then loads all `route_feedback` plus recent `usage_outcomes`. That full scan is why D1 rows read grow with fleet size. See [Cloudflare costs](cloudflare-costs.md).
+**`0005_routing_index.sql`** adds `agent_routing`, `agent_fts`, and `routing_meta`. Existing agents are backfilled on the first `who_handles` after the migration. Register and update write the index immediately.
+
+Warm `who_handles` reads the routing generation, runs an FTS5 `MATCH` for the BM25 leg, looks up the query embedding, and aggregates recent `usage_outcomes`. It reuses an isolate cache of active routing rows, stored vectors, and feedback. The cache reloads when the generation changes or after 60 seconds so heartbeat freshness stays bounded. It does not `SELECT * FROM agents`. See [Cloudflare costs](cloudflare-costs.md).
 
 ## Hybrid routing
 
@@ -84,7 +89,9 @@ Only `active` bots are ranked. The Worker uses the same blend as the Python 0.3.
 - Semantic: Workers AI `@cf/baai/bge-small-en-v1.5`, 384-dimensional vectors, CLS pooling, L2-normalized. Document cosine is averaged with the best example cosine.
 - Blend: `0.20 * lexical + 0.80 * semantic`, then exact-hit, feedback, `does_not_handle`, stale, and unhealthy adjustments.
 
-Embeddings are cached in `embedding_cache`. `who_handles` still asks the cache for the query, each active bot document, each example request, and each stored feedback request. Only cache misses call Workers AI. `register_agent` and `update_agent` do not embed immediately; the next `who_handles` embeds the new document text.
+`register_agent` and `update_agent` embed the bot document and example requests when routing text changes, then store those vectors in `agent_routing`. Unchanged text reuses the stored vectors. `who_handles` embeds the request and feedback requests, using `embedding_cache` for repeats. The BM25 leg reads `agent_fts` and scores with the same 0.20 / 0.80 hybrid as the local server.
+
+Optional Vectorize: if a `VECTORIZE` binding is present **and** `ROLLCALL_VECTORIZE=true`, the Worker upserts document vectors and, only when more than 100 active bots are loaded, unions Vectorize neighbors with FTS hits before scoring. The default deployment needs no Vectorize index. Leave the flag unset to keep exact full-fleet scoring from D1 vectors.
 
 If Workers AI is unavailable, matching falls back to BM25 and the response includes `matching: "lexical"`.
 

@@ -19,6 +19,8 @@ declare namespace Cloudflare {
     GITHUB_AUTHORIZE_URL?: string;
     GITHUB_TOKEN_URL?: string;
     GITHUB_API_URL?: string;
+    VECTORIZE?: VectorizeIndex;
+    ROLLCALL_VECTORIZE?: string;
   }
 }
 
@@ -35,4 +37,6 @@ interface Env {
   GITHUB_AUTHORIZE_URL?: string;
   GITHUB_TOKEN_URL?: string;
   GITHUB_API_URL?: string;
+  VECTORIZE?: VectorizeIndex;
+  ROLLCALL_VECTORIZE?: string;
 }

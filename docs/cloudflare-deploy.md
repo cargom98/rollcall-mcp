@@ -186,6 +186,8 @@ npm install
 
 A normal `./deploy.sh` reuses existing secrets. It still applies any new D1 migrations and deploys the current Worker code.
 
+Migration `0005_routing_index.sql` creates the routing index tables. After it is applied, the first `who_handles` backfills `agent_routing` and `agent_fts` for existing bots and embeds any missing document vectors with Workers AI. No new Cloudflare resource is required. Vectorize stays optional: create an index yourself only if you also set `ROLLCALL_VECTORIZE=true` and bind `VECTORIZE`.
+
 To compile without uploading:
 
 ```sh

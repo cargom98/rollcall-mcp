@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `who_handles` uses a persisted routing index: FTS5 for the BM25 leg and embeddings stored on register/update. Existing databases backfill on open (local) or on the first routing call after D1 migration `0005_routing_index.sql`. Hybrid weights, `does_not_handle`, feedback boosts, and stale/error warnings are unchanged.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

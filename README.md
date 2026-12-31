@@ -175,6 +175,8 @@ The admin connector exposes only the tools permitted by its key. A read key cann
 - **usage_outcomes**: one row per usage report that included an outcome, with outcome ok or error and an optional error_kind.
 - **route_feedback**: routing feedback with agent_id, request, outcome, and time.
 - **embedding_cache**: cached embedding vectors keyed by model and content hash.
+- **agent_routing**: per-agent BM25 tokens and precomputed document/example embeddings. Recomputed only when routing text changes.
+- **agent_fts**: SQLite FTS5 index of those tokens, used by the BM25 leg of `who_handles`.
 - **pending_agent_changes**: queued profile diffs for active bots. Status is pending, approved, rejected, or superseded. Existing databases gain this table automatically.
 - **bot_claims**: pending, approved, rejected, or collected token claims. Stores `claim_secret_hash` and the non-secret `verification_code`. Never stores the plaintext secret.
 - **agents.bot_token_hash**: SHA-256 of the bot token, optionally mixed with `BOT_TOKEN_PEPPER`. The hash is never returned by tools or exports.
@@ -241,7 +243,7 @@ After these adjustments the raw score is divided by 1.30 (1 plus the exact-hit b
 
 A bot is listed only if it shares a word, has an exact hit, or has a semantic similarity above the floor, and its score reaches the weak threshold. verdict is match when the best listed bot is strong, weak_match when it is weak, and no_match when nothing is listed. Scores are reported rounded to four decimals.
 
-**Embeddings storage and fallback.** The model cache is ROLLCALL_MODEL_DIR, default /workspace/rollcall-data/models (about 65 MB). Embeddings of bot documents, examples, requests, and feedback requests are cached in the embedding_cache table, keyed by model and SHA-256 of the text. If fastembed or the model is unavailable, who_handles uses lexical matching and returns matching: "lexical" with a matching_note. Set ROLLCALL_EMBEDDINGS=off to force lexical matching. When the model is already cached, rollcall loads it without network access.
+**Embeddings storage and fallback.** The model cache is ROLLCALL_MODEL_DIR, default /workspace/rollcall-data/models (about 65 MB). Register and update store each bot's document and example embeddings in `agent_routing`, and write stemmed tokens to `agent_fts`. `who_handles` embeds the request (and feedback requests) and reuses the stored bot vectors. Embeddings of requests stay in `embedding_cache`, keyed by model and SHA-256 of the text. Opening an older database backfills missing routing rows. If fastembed or the model is unavailable, who_handles uses lexical matching and returns matching: "lexical" with a matching_note. Set ROLLCALL_EMBEDDINGS=off to force lexical matching. When the model is already cached, rollcall loads it without network access.
 
 ## Evaluation
 

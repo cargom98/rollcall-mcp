@@ -15,6 +15,8 @@ export async function handleMcp(
     staleDays: env.ROLLCALL_STALE_DAYS,
     requireBotTokens: env.REQUIRE_BOT_TOKENS,
     botTokenPepper: env.BOT_TOKEN_PEPPER,
+    vectorize: "VECTORIZE" in env ? (env as Env & { VECTORIZE?: VectorizeIndex }).VECTORIZE ?? null : null,
+    vectorizeEnabled: (env as Env & { ROLLCALL_VECTORIZE?: string }).ROLLCALL_VECTORIZE,
   });
   const handler = createMcpHandler(() => createServer(store, auth.scope, auth, env), {
     authContext: { props: auth },

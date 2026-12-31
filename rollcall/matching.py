@@ -185,6 +185,19 @@ def _similar_requests(a_tokens: set[str], b_tokens: set[str]) -> float:
     return len(a_tokens & b_tokens) / len(a_tokens | b_tokens)
 
 
+def _stored_ready(active: list[dict[str, Any]], stored: dict[str, dict[str, Any]] | None) -> bool:
+    if not stored:
+        return False
+    for agent in active:
+        item = stored.get(agent["agent_id"])
+        if not item or item.get("document") is None:
+            return False
+        examples = _list(agent, "example_requests")
+        if len(item.get("examples") or []) != len(examples):
+            return False
+    return True
+
+
 def rank(
     agents: list[dict[str, Any]],
     request: str,
@@ -195,6 +208,8 @@ def rank(
     now: datetime | None = None,
     mode: str = "auto",
     explain: bool = True,
+    stored: dict[str, dict[str, Any]] | None = None,
+    fts_hits: set[str] | None = None,
 ) -> dict[str, Any]:
     """Rank active agents. mode: auto (hybrid if embeddings work), lexical, or hybrid."""
     active = [a for a in agents if a["status"] == "active"]
@@ -203,9 +218,23 @@ def rank(
     vectors = None
     past = list(feedback or [])
     past_start = 0
-    if use_embeddings and active:
+    layout: list[tuple[int, int]] = []
+    if use_embeddings and active and _stored_ready(active, stored):
+        texts = [request, *[f["request"] for f in past]]
+        query_and_feedback = embeddings.embed(texts, store)
+        if query_and_feedback is not None:
+            vectors = [query_and_feedback[0]]
+            for agent in active:
+                item = stored[agent["agent_id"]]  # type: ignore[index]
+                start = len(vectors)
+                vectors.append(item["document"])
+                examples = item.get("examples") or []
+                vectors.extend(examples)
+                layout.append((start, len(examples)))
+            past_start = len(vectors)
+            vectors.extend(query_and_feedback[1:])
+    elif use_embeddings and active:
         texts = [request]
-        layout = []
         for agent in active:
             start = len(texts)
             texts.append(document(agent))
@@ -220,7 +249,13 @@ def rank(
     else:
         matching = "lexical"
 
-    docs = [lexical_document_tokens(a) for a in active]
+    docs = []
+    for agent in active:
+        item = (stored or {}).get(agent["agent_id"])
+        if item and item.get("tokens") is not None:
+            docs.append(list(item["tokens"]))
+        else:
+            docs.append(lexical_document_tokens(agent))
     bm25 = BM25(docs)
     norm = bm25.self_score(query_tokens) if query_tokens else 0.0
     request_set = set(query_tokens)
@@ -229,6 +264,8 @@ def rank(
     scored = []
     for index, agent in enumerate(active):
         raw = bm25.score(index, query_tokens) if query_tokens else 0.0
+        if fts_hits is not None and query_tokens and agent["agent_id"] not in fts_hits:
+            raw = 0.0
         lexical = min(1.0, raw / norm) if norm > 0 else 0.0
         doc_tokens = set(docs[index])
         matched = sorted(request_set & doc_tokens)

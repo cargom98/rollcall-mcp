@@ -181,6 +181,8 @@ def test_existing_database_gains_token_columns(store, db_path):
     store.register("hotel-one", SAMPLE)
     with store.transaction(write=True) as conn:
         conn.execute("DROP TABLE bot_claims")
+        conn.execute("DROP TABLE IF EXISTS agent_routing")
+        conn.execute("DROP TABLE IF EXISTS agent_fts")
         # SQLite cannot drop columns portably on older schemas; simulate a 0.5.0 table by
         # recreating agents without token columns while keeping the row.
         conn.execute("ALTER TABLE agents RENAME TO agents_old")

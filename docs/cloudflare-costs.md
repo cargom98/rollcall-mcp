@@ -41,7 +41,7 @@ These are estimates from the queries in `cloudflare/src/store.ts`, not measured 
 
 "~10 `who_handles` + `report_usage` calls per bot per day" is split evenly: 5 routing calls and 5 usage reports. 10x and 100x scale bots and every call count.
 
-**80% of bots are `active`.** `who_handles` still scans every `agents` row.
+**80% of bots are `active`.** Warm `who_handles` does not scan `agents`. It reads routing metadata, FTS matches, and the query embedding. An isolate cache holds active routing rows, stored vectors, feedback, and health, and reloads when the routing generation changes or after 60 seconds.
 
 **MCP overhead.** Each bot opens a session once a day: one `initialize` and one `tools/list`. The admin connector does the same. Each connector refreshes its OAuth token once a day. Token refresh hits `/oauth/token`, which is still a Worker request.
 
@@ -53,17 +53,18 @@ These are estimates from the queries in `cloudflare/src/store.ts`, not measured 
 | --- | --- |
 | `heartbeat` | 1 (`SELECT` by primary key) |
 | `report_usage` | 2 (agent lookup + usage row) |
-| `register_agent` / `update_agent` | 2 |
+| `register_agent` / `update_agent` | 2, plus routing-index reads for that one agent |
 | admin read | `bots + 20` (inventory scan plus a small extra query) |
-| `who_handles` | all agents (`bots`) + feedback (`2 * bots`) + 7-day outcomes (`7 * bots`) + embedding-cache hits (`1 + 4 * active + 2 * bots`) |
+| `who_handles` (warm isolate) | 1 backfill flag + 1 generation + FTS `MATCH` hits (about 10) + 1 query embedding-cache row |
+| `who_handles` (cache reload) | active routing rows (`0.8 * bots`) + feedback (`2 * bots`) + 7-day outcomes (`7 * bots`) + feedback embedding-cache hits |
 
-`who_handles` is the expensive query: `Store.all()` is `SELECT * FROM agents`, then `feedback()` loads every `route_feedback` row, then `health()` aggregates recent `usage_outcomes`, then `embedCached` looks up cached vectors.
+Warm `who_handles` no longer runs `SELECT * FROM agents`. Cache reloads still read active routing rows, but that cost is per isolate reload, not per routing call. Optional Vectorize is off by default and is not required for this read pattern.
 
-**D1 rows written.** Each tool call writes one `tool_call` audit row. Heartbeat also updates the agent and writes a heartbeat audit. Usage writes the usage row, sometimes an outcome row, and audits. Register/update writes the agent or pending-change row plus audits. Indexes add extra written rows; this estimate already counts more than one write per mutation.
+**D1 rows written.** Each tool call writes one `tool_call` audit row. Heartbeat also updates the agent and writes a heartbeat audit. Usage writes the usage row, sometimes an outcome row, and audits. Register/update writes the agent or pending-change row, the `agent_routing` row, the FTS row, and audits. Indexes add extra written rows; this estimate already counts more than one write per mutation.
 
-**CPU.** Waiting on D1, KV, or Workers AI does not count as CPU. Estimates: heartbeat 3 ms, usage 4 ms, register 5 ms, admin 5 ms, overhead 2 ms, `who_handles` `5 + 0.015 * bots` ms. At 110 bots that is about 6.7 ms, under the Free 10 ms cap. At 1,100 bots it is about 21.5 ms, over the Free cap.
+**CPU.** Waiting on D1, KV, or Workers AI does not count as CPU. Estimates: heartbeat 3 ms, usage 4 ms, register 6 ms, admin 5 ms, overhead 2 ms, warm `who_handles` `4 + 0.008 * bots` ms. Scoring still walks active bots in the isolate, so CPU grows with fleet size, but the D1 scan is gone. At 110 bots that is about 4.9 ms, under the Free 10 ms cap. At 1,100 bots it is about 12.8 ms, over the Free cap.
 
-**Workers AI.** Warm cache: one embed of the query per `who_handles` (80 tokens) and one embed of the new document after each register/update (200 tokens). Cached bot documents are not re-billed. Cold-cache first routing after a deploy can embed every active document, example, and feedback request once; that burst is still small next to D1 at this fleet size.
+**Workers AI.** Warm cache: one embed of the query per `who_handles` (80 tokens). Register/update embeds the new document and examples immediately (about 200 tokens) and only when routing text changes. Cached bot documents are not re-billed. The first `who_handles` after migration `0005` backfills missing vectors once.
 
 **Storage.** Inventory, audit, and 384-float JSON vectors for a few hundred bots stay well under 5 GB.
 
@@ -73,8 +74,8 @@ These are estimates from the queries in `cloudflare/src/store.ts`, not measured 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `heartbeat` | 1 | 3 | 1 | 3 | 2 | 0 | 0 |
 | `report_usage` | 1 | 4 | 2 | 4 | 2 | 0 | 0 |
-| `who_handles` | 1 | 6.7 | 1,673 | 1 | 2 | 0 | ~0.15 |
-| register/update | 1 | 5 | 2 | 4 | 2 | 0 | ~0.37 |
+| `who_handles` | 1 | 4.9 | 13 | 1 | 2 | 0 | ~0.15 |
+| register/update | 1 | 6 | 4 | 8 | 2 | 0 | ~0.37 |
 | admin read | 1 | 5 | 130 | 1 | 2 | 0 | 0 |
 | token refresh | 1 | 2 | 0 | 0 | 2 | 2 | 0 |
 
@@ -86,10 +87,10 @@ These are estimates from the queries in `cloudflare/src/store.ts`, not measured 
 | --- | --- | --- | --- |
 | Worker requests / day | 1,943 | 19,403 | 194,003 |
 | Worker requests / month | 58,290 | 582,090 | 5,820,090 |
-| CPU ms / day | 8,194 | 163,556 | 9,803,006 |
-| CPU ms / month | 245,805 | 4,906,680 | 294,090,180 |
-| D1 rows read / day | 928,230 | 92,541,300 | 9,251,313,000 |
-| D1 rows read / month | 27,846,900 | 2,776,239,000 | 277,539,390,000 |
+| CPU ms / day | 7,204 | 143,756 | 8,603,006 |
+| CPU ms / month | 216,120 | 4,312,680 | 258,090,180 |
+| D1 rows read / day | 790,000 | 7,900,000 | 86,000,000 |
+| D1 rows read / month | 23,700,000 | 237,000,000 | 2,580,000,000 |
 | D1 rows written / day | 4,200 | 42,000 | 420,000 |
 | D1 rows written / month | 126,000 | 1,260,000 | 12,600,000 |
 | KV reads / day | 3,886 | 38,806 | 388,006 |
@@ -99,7 +100,7 @@ These are estimates from the queries in `cloudflare/src/store.ts`, not measured 
 | Neurons / day | 88 | 884 | 8,837 |
 | Neurons / month | 2,651 | 26,510 | 265,104 |
 
-Worked D1 example for (a): 550 `who_handles` × 1,673 rows = 920,150, plus heartbeats, usage, register, and admin scans ≈ 928,230 rows/day.
+Worked D1 example for (a): 550 warm `who_handles` × 13 rows ≈ 7,150, plus about 720 isolate reloads/day × ~1,078 rows ≈ 776,000, plus heartbeats, usage, register, and admin scans ≈ 790,000 rows/day. Reloads, not per-call agent scans, dominate routing reads.
 
 ## Free plan versus Workers Paid
 
@@ -110,8 +111,8 @@ Paid is **$5/month minimum**. Included monthly: 10 million Worker requests, 30 m
 | Scenario | Free plan | Paid plan | First Free limit hit |
 | --- | --- | --- | --- |
 | (a) current, 110 bots | **$0**. All daily totals fit. | **$5.00**. Usage is inside included amounts. | none |
-| (b) 10x, 1,100 bots | **Does not fit.** D1 reads ≈ 92.5 million/day vs 5 million. KV writes ≈ 2,202/day vs 1,000. `who_handles` CPU ≈ 21.5 ms vs 10 ms. | **$5.00**. Monthly D1 reads ≈ 2.8 billion, under 25 billion. Other meters also fit. | **D1 rows read**, then KV writes and Free CPU |
-| (c) 100x, 11,000 bots | **Does not fit.** Requests, D1 reads and writes, KV reads and writes, and CPU all exceed Free caps. Neurons stay under 10,000/day. | **about $263.64**. D1 reads ≈ 277.5 billion/month: `(277,539 - 25,000) million * $0.001 ≈ $252.54`. CPU `(294.1 - 30) million ms * $0.02 ≈ $5.28`. KV reads `(11.64 - 10) million * $0.50 ≈ $0.82`. Plus $5.00. | **D1 rows read** |
+| (b) 10x, 1,100 bots | **Does not fit.** D1 reads ≈ 7.9 million/day vs 5 million. KV writes ≈ 2,202/day vs 1,000. `who_handles` CPU ≈ 12.8 ms vs 10 ms. | **$5.00**. Monthly D1 reads ≈ 237 million, under 25 billion. Other meters also fit. | **D1 rows read**, then KV writes and Free CPU |
+| (c) 100x, 11,000 bots | **Does not fit.** Requests, D1 reads, KV reads and writes, and CPU exceed Free caps. Neurons stay under 10,000/day. | **$5.00**. Monthly D1 reads ≈ 2.6 billion, under 25 billion. CPU stays near the old 100x figure if scoring still walks every active bot. | Worker requests, then KV |
 
 Paid overage math for (c):
 
@@ -119,26 +120,26 @@ Paid overage math for (c):
 | --- | --- | --- | --- |
 | Subscription | | | $5.00 |
 | Worker requests | 10 million | 5.82 million | $0.00 |
-| CPU ms | 30 million | 294.1 million | $5.28 |
-| D1 rows read | 25 billion | 277.5 billion | $252.54 |
+| CPU ms | 30 million | 258.1 million | $4.56 |
+| D1 rows read | 25 billion | 2.6 billion | $0.00 |
 | D1 rows written | 50 million | 12.6 million | $0.00 |
 | KV reads | 10 million | 11.64 million | $0.82 |
 | KV writes | 1 million | 0.66 million | $0.00 |
 | Workers AI | 10,000 Neurons/day | 8,837/day | $0.00 |
-| **Total** | | | **$263.64** |
+| **Total** | | | **about $10.38** |
 
 GitHub OAuth: $0. Zero Trust Access Free: $0 for this owner-only Bypass or Access app. Egress: $0.
 
 ## Which limit hits first
 
-On the Free plan, **D1 rows read** is the first hard stop once the fleet grows. `who_handles` scans every agent and every feedback row, so reads grow with `bots * who_handles`, which is quadratic when both scale. At 10x, D1 reads fail first. KV writes from daily token refresh and the Free 10 ms CPU cap fail next. Worker request count is still under 100,000/day at 10x.
+On the Free plan, **D1 rows read** is still the first hard stop at 10x, but the growth is from isolate cache reloads and admin inventory scans, not from a per-call `agents` table scan. Warm `who_handles` reads stay roughly constant as the fleet grows. KV writes from daily token refresh and the Free 10 ms CPU cap fail next. Worker request count is still under 100,000/day at 10x.
 
 Workers AI Neurons stay inside the 10,000/day free allocation even at 100x under the warm-cache assumption, because each routing call embeds one short query.
 
 ## Bottom line
 
 - **Current fleet (~110 bots): stay on Workers Free.** Expected Cloudflare bill is **$0**. Workers Paid would be **$5/month** with no overage, and is only needed if you want the higher CPU and daily caps.
-- **10x: move to Workers Paid.** Free D1 reads will fail. Paid stays at the **$5** minimum on these estimates.
-- **100x: Workers Paid, about $264/month**, almost all D1 row-read overage from full-table `who_handles` scans. Before that scale, change routing to read only `active` agents and to bound feedback and outcome scans. That is a code change, not a pricing change.
+- **10x: move to Workers Paid.** Free D1 reads and KV writes will fail. Paid stays at the **$5** minimum on these estimates.
+- **100x: Workers Paid, about $10.38/month** on these estimates, mostly CPU and KV read overage. D1 reads stay inside the Paid included amount because warm `who_handles` no longer scans every agent. Optional Vectorize can shrink isolate memory at that scale; it is not required for the default path.
 
 These numbers ignore log volume, which stays inside Observability Free/Paid included ingestion at this size, and they assume one OAuth refresh per connector per day. A host that refreshes every 15 minutes would raise KV writes; at current size that still fits Free (1,000 writes/day) unless every bot refreshes many times a day.
