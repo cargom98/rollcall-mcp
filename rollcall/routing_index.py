@@ -221,7 +221,12 @@ def backfill(conn: sqlite3.Connection, stamp: str) -> int:
     }
     fts_ids = {r["agent_id"] for r in conn.execute("SELECT agent_id FROM agent_fts")}
     changed = 0
-    model_ready = embeddings.available()
+    needs_vectors = any(
+        existing.get(agent["agent_id"]) is None
+        or existing[agent["agent_id"]]["document_vector"] is None
+        for agent in agents
+    )
+    model_ready = embeddings.available() if needs_vectors else False
     for agent in agents:
         digest = content_hash(agent)
         row = existing.get(agent["agent_id"])

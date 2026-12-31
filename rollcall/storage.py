@@ -377,7 +377,6 @@ class Store(AdminKeys):
                     conn.execute("BEGIN IMMEDIATE")
                     try:
                         _migrate(conn)
-                        routing_index.backfill(conn, self.stamp())
                         conn.execute("COMMIT")
                     except BaseException:
                         conn.execute("ROLLBACK")
