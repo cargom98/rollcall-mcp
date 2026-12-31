@@ -286,7 +286,7 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
   add("reject_agent", "Reject a bot so it is excluded from routing.", { agent_id: z.string() }, (args) =>
     store.setStatus(String(args.agent_id), "rejected"),
   );
-  add("retire_agent", "Retire a bot while retaining its record and audit history.", { agent_id: z.string() }, (args) =>
+  add("retire_agent", "Retire a bot, revoke its token, and reject open or uncollected claims.", { agent_id: z.string() }, (args) =>
     store.setStatus(String(args.agent_id), "retired"),
   );
 
@@ -295,6 +295,20 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     "Find active or pending bots with overlapping purposes and access. Score = 0.7 * purpose cosine + 0.3 * access Jaccard.",
     { threshold: z.number().optional() },
     (args) => store.findOverlaps(args.threshold ?? 0.5),
+  );
+  add(
+    "check_new_agent",
+    "Read-only check before creating a bot. Returns ranked existing matches, overlap scores, and a create, extend, or merge recommendation.",
+    {
+      name: z.string(),
+      description: z.string(),
+      handles: optionalStringList,
+      does_not_handle: optionalStringList,
+      merge_threshold: z.number().optional(),
+      extend_threshold: z.number().optional(),
+      match_threshold: z.number().optional(),
+    },
+    (args) => store.checkNewAgent(args),
   );
   add(
     "access_vs_use",
@@ -332,6 +346,12 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     { days: z.number().int().optional() },
     (args) => store.connectorHealth(args.days ?? 7),
   );
+  add(
+    "digest",
+    "Return a compact weekly health digest: newly stale bots, connector errors, routing misses, pending work, and active bots without a token.",
+    { since: z.number().int().optional() },
+    (args) => store.digest(args.since ?? 7),
+  );
 
   add(
     "list_pending_changes",
@@ -361,6 +381,12 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     async (args) => ({
       claims: await store.listClaims(args.status == null ? "pending" : String(args.status)),
     }),
+  );
+  add(
+    "token_hygiene",
+    "List bot tokens by last use, flag tokens unused for N days, and list active agents that still have no token. Use the missing-token list as a readiness check before REQUIRE_BOT_TOKENS=true.",
+    { days: z.number().int().optional() },
+    (args) => store.tokenHygiene(args.days ?? 30),
   );
   add(
     "approve_claim",

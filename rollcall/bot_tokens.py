@@ -33,6 +33,18 @@ def require_bot_tokens() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def token_ttl_days() -> int:
+    """Optional token lifetime. 0 (the default) means tokens do not expire."""
+    raw = os.environ.get("BOT_TOKEN_TTL_DAYS", "0").strip()
+    if not raw:
+        return 0
+    try:
+        days = int(raw)
+    except ValueError:
+        return 0
+    return days if days > 0 else 0
+
+
 def pepper() -> str:
     return os.environ.get("BOT_TOKEN_PEPPER", "") or ""
 

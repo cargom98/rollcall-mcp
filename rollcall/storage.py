@@ -20,6 +20,7 @@ from . import validation as v
 from . import embeddings
 from . import routing_index
 from .matching import quality_hints, rank, stale_days
+from . import precheck
 from .similarity import blast, blast_weights, overlaps, route, tokenize
 from .validation import RollcallError
 
@@ -135,7 +136,10 @@ AGENT_COLUMNS = (
 ADDED_AGENT_COLUMNS = ("example_requests", "keywords", "does_not_handle")
 
 
-TOKEN_AGENT_COLUMNS = ("bot_token_hash", "bot_token_issued_at", "bot_token_revoked_at")
+TOKEN_AGENT_COLUMNS = (
+    "bot_token_hash", "bot_token_issued_at", "bot_token_revoked_at",
+    "bot_token_last_used_at", "bot_token_expires_at",
+)
 
 
 def _backup_before_token_migration(conn: sqlite3.Connection, path: Path) -> None:
@@ -229,10 +233,39 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS pending_agent_changes_agent ON pending_agent_changes(agent_id, status)"
         )
-        if "admin_keys" in tables:
-            key_columns = {row[1] for row in conn.execute("PRAGMA table_info(admin_keys)")}
-            if "agent_id" not in key_columns:
-                conn.execute("ALTER TABLE admin_keys ADD COLUMN agent_id TEXT")
+    if "admin_keys" in tables:
+        key_columns = {row[1] for row in conn.execute("PRAGMA table_info(admin_keys)")}
+        if "agent_id" not in key_columns:
+            conn.execute("ALTER TABLE admin_keys ADD COLUMN agent_id TEXT")
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(agents)")}
+    for column in ("bot_token_last_used_at", "bot_token_expires_at"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "bot_claims" in tables:
+        # Retired agents from earlier versions may still hold a token or an
+        # uncollected claim. Close those leftovers without touching live rows.
+        conn.execute(
+            """
+            UPDATE agents
+            SET bot_token_hash = NULL,
+                bot_token_revoked_at = COALESCE(bot_token_revoked_at, updated_at),
+                bot_token_expires_at = NULL
+            WHERE status = 'retired'
+              AND bot_token_hash IS NOT NULL
+              AND bot_token_hash != ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE bot_claims
+            SET status = 'rejected',
+                resolved_at = COALESCE(resolved_at, created_at),
+                resolved_by = COALESCE(resolved_by, 'admin')
+            WHERE status IN ('pending', 'approved')
+              AND agent_id IN (SELECT agent_id FROM agents WHERE status = 'retired')
+            """
+        )
     routing_index.ensure_schema(conn)
 
 
@@ -651,7 +684,10 @@ class Store(AdminKeys):
         action = {"active": "approve", "rejected": "reject", "retired": "retire"}[status]
         with self.transaction(write=True) as conn:
             self._require_manage(conn, admin_digest)
-            return self._apply(conn, self._get(conn, aid), {"status": status}, "admin", action)
+            record = self._apply(conn, self._get(conn, aid), {"status": status}, "admin", action)
+            if status == "retired":
+                self._close_retired_identity(conn, aid)
+            return record
 
     def _require_manage(self, conn, admin_digest: str | None) -> None:
         if admin_digest is None:
@@ -736,18 +772,49 @@ class Store(AdminKeys):
         record = self.get(aid)
         return {**record, "quality_hints": quality_hints(record)}
 
+    def _token_expires_at(self) -> str | None:
+        days = bot_tokens.token_ttl_days()
+        if not days:
+            return None
+        return (self.now() + timedelta(days=days)).isoformat(timespec="microseconds")
+
     def _issue_token(self, conn, aid: str, stamp: str, actor: str) -> str:
         token = bot_tokens.generate_token()
         conn.execute(
             """
             UPDATE agents
-            SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL
+            SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL,
+                bot_token_last_used_at = NULL, bot_token_expires_at = ?
             WHERE agent_id = ?
             """,
-            (bot_tokens.hash_token(token), stamp, aid),
+            (bot_tokens.hash_token(token), stamp, self._token_expires_at(), aid),
         )
         self._audit(conn, stamp, actor, aid, "bot_token_issue", {"issued": True})
         return token
+
+    def _close_retired_identity(self, conn, aid: str) -> None:
+        stamp = self.stamp()
+        row = conn.execute(
+            "SELECT bot_token_hash FROM agents WHERE agent_id = ?", (aid,)
+        ).fetchone()
+        had_token = bool(row and row["bot_token_hash"])
+        if had_token:
+            conn.execute(
+                """
+                UPDATE agents
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL
+                WHERE agent_id = ?
+                """,
+                (stamp, aid),
+            )
+        conn.execute(
+            """
+            UPDATE bot_claims
+            SET status = 'rejected', resolved_at = ?, resolved_by = 'admin'
+            WHERE agent_id = ? AND status IN ('pending', 'approved')
+            """,
+            (stamp, aid),
+        )
 
     def _token_hash(self, conn, aid: str) -> str | None:
         row = conn.execute(
@@ -776,7 +843,11 @@ class Store(AdminKeys):
                 invalid = True
         with self.transaction(write=True) as conn:
             row = conn.execute(
-                "SELECT bot_token_hash, bot_token_revoked_at FROM agents WHERE agent_id = ?", (aid,)
+                """
+                SELECT bot_token_hash, bot_token_revoked_at, bot_token_expires_at
+                FROM agents WHERE agent_id = ?
+                """,
+                (aid,),
             ).fetchone()
             if row is None:
                 if allow_missing_agent:
@@ -790,9 +861,16 @@ class Store(AdminKeys):
                     reason = "missing" if not invalid else "mismatch"
                 elif not bot_tokens.tokens_match(parsed, stored):
                     reason = "mismatch"
+                elif row["bot_token_expires_at"] and datetime.fromisoformat(row["bot_token_expires_at"]) <= self.now():
+                    reason = "expired"
             elif revoked or bot_tokens.require_bot_tokens():
                 reason = "unclaimed" if parsed is None and not invalid else "mismatch"
             if reason is None:
+                if stored and parsed is not None:
+                    conn.execute(
+                        "UPDATE agents SET bot_token_last_used_at = ? WHERE agent_id = ?",
+                        (self.stamp(), aid),
+                    )
                 return
             self._audit(
                 conn, self.stamp(), actor, aid, "bot_token",
@@ -929,7 +1007,9 @@ class Store(AdminKeys):
         denied = False
         collected: dict[str, Any] | None = None
         with self.transaction(write=True) as conn:
-            self._get(conn, aid)
+            record = self._get(conn, aid)
+            if record["status"] == "retired":
+                raise RollcallError("Retired agents cannot collect a bot token.")
             row = conn.execute("SELECT * FROM bot_claims WHERE id = ?", (claim_id,)).fetchone()
             stamp = self.stamp()
             reason = None
@@ -991,7 +1071,7 @@ class Store(AdminKeys):
             conn.execute(
                 """
                 UPDATE agents
-                SET bot_token_hash = NULL, bot_token_revoked_at = ?
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL
                 WHERE agent_id = ?
                 """,
                 (stamp, aid),
@@ -1022,7 +1102,7 @@ class Store(AdminKeys):
             conn.execute(
                 """
                 UPDATE agents
-                SET bot_token_hash = NULL, bot_token_revoked_at = ?
+                SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL
                 WHERE agent_id = ?
                 """,
                 (stamp, aid),
@@ -1037,6 +1117,71 @@ class Store(AdminKeys):
             )
             self._audit(conn, stamp, "admin", aid, "revoke_bot_token", {"revoked": True})
             return {"agent_id": aid, "revoked": True}
+
+    def token_hygiene(self, days: int = 30) -> dict[str, Any]:
+        days = v.integer(days, "days", 1, v.MAX_DAYS)
+        now = self.now()
+        cutoff = now - timedelta(days=days)
+        tokens: list[dict[str, Any]] = []
+        unused: list[dict[str, Any]] = []
+        missing: list[dict[str, Any]] = []
+        with self.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT agent_id, name, owner, section, status,
+                       bot_token_hash, bot_token_issued_at, bot_token_last_used_at,
+                       bot_token_expires_at
+                FROM agents
+                """
+            )
+            for row in rows:
+                if row["bot_token_hash"]:
+                    last_used = row["bot_token_last_used_at"]
+                    issued = row["bot_token_issued_at"]
+                    activity = last_used or issued
+                    unused_flag = True if not activity else datetime.fromisoformat(activity) < cutoff
+                    expires = row["bot_token_expires_at"]
+                    item = {
+                        "agent_id": row["agent_id"],
+                        "name": row["name"],
+                        "status": row["status"],
+                        "issued_at": issued,
+                        "last_used_at": last_used,
+                        "expires_at": expires,
+                        "unused": unused_flag,
+                        "expired": bool(expires and datetime.fromisoformat(expires) <= now),
+                    }
+                    tokens.append(item)
+                    if unused_flag:
+                        unused.append(item)
+                elif row["status"] == "active":
+                    missing.append({
+                        "agent_id": row["agent_id"],
+                        "name": row["name"],
+                        "owner": row["owner"],
+                        "section": row["section"],
+                        "status": row["status"],
+                    })
+        tokens.sort(key=lambda item: (item["last_used_at"] is not None, item["last_used_at"] or "", item["agent_id"]))
+        unused.sort(key=lambda item: (item["last_used_at"] is not None, item["last_used_at"] or "", item["agent_id"]))
+        missing.sort(key=lambda item: item["agent_id"])
+        ready = not missing
+        return {
+            "days": days,
+            "since": cutoff.isoformat(timespec="microseconds"),
+            "tokens": tokens,
+            "unused_tokens": unused,
+            "active_without_token": missing,
+            "ready_for_require_bot_tokens": ready,
+            "readiness": (
+                "Every active agent has a bot token. REQUIRE_BOT_TOKENS=true is safe to keep on."
+                if ready
+                else (
+                    "Readiness check before REQUIRE_BOT_TOKENS=true: these active agents have no token "
+                    "and would be locked out of writes and get_my_record."
+                )
+            ),
+        }
 
     def cached_embeddings(self, model: str, hashes: list[str]) -> dict[str, list[float]]:
         found: dict[str, list[float]] = {}
@@ -1144,6 +1289,22 @@ class Store(AdminKeys):
             "pending_approvals": by_status.get("pending", 0),
         }
 
+    def token_states(self) -> dict[str, str]:
+        """Return issued, revoked, or none for each agent. Never returns hashes or token values."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT agent_id, bot_token_hash, bot_token_revoked_at FROM agents"
+            )
+            states: dict[str, str] = {}
+            for row in rows:
+                if row["bot_token_hash"]:
+                    states[row["agent_id"]] = "issued"
+                elif row["bot_token_revoked_at"]:
+                    states[row["agent_id"]] = "revoked"
+                else:
+                    states[row["agent_id"]] = "none"
+            return states
+
     def list_agents(self, status: str | None = None, section: str | None = None) -> list[dict[str, Any]]:
         clauses = []
         params: list[str] = []
@@ -1175,6 +1336,75 @@ class Store(AdminKeys):
             agents, request, store=self, feedback=feedback, health=health,
             now=self.now(), mode=mode, stored=stored, fts_hits=fts_hits,
         )
+
+    def check_new_agent(
+        self,
+        name: str,
+        description: str,
+        handles: list[str] | None = None,
+        does_not_handle: list[str] | None = None,
+        merge_threshold: float | None = None,
+        extend_threshold: float | None = None,
+        match_threshold: float | None = None,
+    ) -> dict[str, Any]:
+        """Read-only pre-creation check. Does not register or update any agent."""
+        proposal = precheck.parse_proposal(
+            name, description, handles, does_not_handle,
+            merge_threshold, extend_threshold, match_threshold,
+        )
+        request = precheck.ranking_request(proposal)
+        with self.transaction() as conn:
+            agents = self._all(conn)
+            feedback = self._feedback(conn)
+            health = self._health(conn)
+        records = {a["agent_id"]: a for a in agents if a["status"] in ("active", "pending")}
+        ranked = rank(
+            precheck.ranking_candidates(agents), request, store=self,
+            feedback=feedback, health=health, now=self.now(),
+        )
+        overlap_by_id = precheck.overlap_against_proposed(agents, proposal)
+        extra = []
+        ranked_ids = {m["agent_id"] for m in ranked["matches"]}
+        for aid, overlap in overlap_by_id.items():
+            if aid in ranked_ids or overlap["score"] < proposal["extend_overlap"]:
+                continue
+            one = rank(
+                precheck.ranking_candidates([records[aid]]), request, store=self,
+                feedback=feedback, health=health, now=self.now(),
+            )
+            extra.extend(one["matches"])
+        matches = precheck.assemble_matches(
+            ranked["matches"], extra, records, overlap_by_id, proposal["extend_overlap"],
+        )
+        matching = ranked["matching"]
+        extend_match = precheck.resolve_match_threshold(proposal["extend_match"], matching)
+        decision = precheck.recommend(
+            matches,
+            merge_overlap=proposal["merge_overlap"],
+            extend_overlap=proposal["extend_overlap"],
+            extend_match=extend_match,
+        )
+        result = {
+            "proposed": {
+                "name": proposal["name"],
+                "description": proposal["description"],
+                "handles": proposal["handles"],
+                "does_not_handle": proposal["does_not_handle"],
+            },
+            "matching": matching,
+            "match_formula": precheck.MATCH_FORMULA,
+            "overlap_formula": precheck.OVERLAP_FORMULA,
+            "thresholds": {
+                "merge_overlap": proposal["merge_overlap"],
+                "extend_overlap": proposal["extend_overlap"],
+                "extend_match": extend_match,
+            },
+            "matches": matches,
+            **decision,
+        }
+        if ranked.get("matching_note"):
+            result["matching_note"] = ranked["matching_note"]
+        return result
 
     def find_overlaps(self, threshold: float = 0.5) -> dict[str, Any]:
         if (
@@ -1352,7 +1582,38 @@ class Store(AdminKeys):
         outcomes = {"mine": 0, "not_mine": 0, "partial": 0}
         for row in rows:
             outcomes[row["outcome"]] += 1
-        return {"days": days, "since": cutoff, "feedback_counts": outcomes, "bots": bots}
+        from .miss_import import confirmed_from_feedback
+
+        return {
+            "days": days,
+            "since": cutoff,
+            "feedback_counts": outcomes,
+            "bots": bots,
+            "confirmed": confirmed_from_feedback(rows),
+        }
+
+    def confirmed_routing_misses(self, days: int | None = None) -> dict[str, Any]:
+        from .miss_import import confirmed_from_feedback
+
+        params: tuple[Any, ...] = ()
+        where = ""
+        since = None
+        window = None
+        if days is not None:
+            window = v.integer(days, "days", 1, v.MAX_DAYS)
+            since = (self.now() - timedelta(days=window)).isoformat(timespec="microseconds")
+            where = "WHERE f.created_at >= ?"
+            params = (since,)
+        with self.transaction() as conn:
+            rows = [dict(r) for r in conn.execute(
+                f"""
+                SELECT f.agent_id, a.name, f.request, f.outcome, f.created_at
+                FROM route_feedback f JOIN agents a ON a.agent_id = f.agent_id
+                {where} ORDER BY f.id
+                """,
+                params,
+            )]
+        return {"days": window, "since": since, "confirmed": confirmed_from_feedback(rows)}
 
     def connector_health(self, days: int = 7) -> dict[str, Any]:
         days = v.integer(days, "days", 1, v.MAX_DAYS)
@@ -1406,6 +1667,150 @@ class Store(AdminKeys):
             "note": "Only usage reported with an outcome is counted. Reports without outcome are not classified.",
             "connectors": result,
         }
+
+    def digest(self, since: int = 7) -> dict[str, Any]:
+        """Compact admin health summary for a scheduled relay."""
+        since = v.integer(since, "since", 1, v.MAX_DAYS)
+        now = self.now()
+        cutoff_dt = now - timedelta(days=since)
+        cutoff = cutoff_dt.isoformat(timespec="microseconds")
+        stale_window = stale_days()
+        newly_stale = []
+        for agent in self.stale_agents(stale_window)["agents"]:
+            reasons = []
+            heartbeat = datetime.fromisoformat(agent["last_heartbeat"])
+            if "stale_heartbeat" in agent["reasons"]:
+                became_stale = heartbeat + timedelta(days=stale_window)
+                if became_stale >= cutoff_dt:
+                    reasons.append("stale_heartbeat")
+            if "review_overdue" in agent["reasons"]:
+                review = datetime.fromisoformat(agent["review_by"]).date()
+                if review >= cutoff_dt.date():
+                    reasons.append("review_overdue")
+            if reasons:
+                newly_stale.append({
+                    "agent_id": agent["agent_id"],
+                    "name": agent["name"],
+                    "status": agent["status"],
+                    "last_heartbeat": agent["last_heartbeat"],
+                    "review_by": agent["review_by"],
+                    "reasons": reasons,
+                    "suggested_action": agent["suggested_action"],
+                })
+
+        connectors_in_error = [
+            {
+                "connector": item["connector"],
+                "status": item["status"],
+                "ok": item["ok"],
+                "errors": item["errors"],
+                "error_kinds": item["error_kinds"],
+                "affected_bots": [
+                    {"agent_id": bot["agent_id"], "name": bot["name"]}
+                    for bot in item["affected_bots"]
+                ],
+            }
+            for item in self.connector_health(since)["connectors"]
+            if item["errors"]
+        ]
+
+        miss_bots = self.routing_misses(since)["bots"]
+        routing_misses = [
+            {
+                "agent_id": bot["agent_id"],
+                "name": bot["name"],
+                "not_mine_count": bot["not_mine_count"],
+                "sample_requests": [row["request"] for row in bot["requests"][:3]],
+                "hint": bot["hint"],
+            }
+            for bot in miss_bots[:5]
+        ]
+
+        pending_approvals = [
+            {
+                "agent_id": agent["agent_id"],
+                "name": agent["name"],
+                "section": agent["section"],
+                "registered_at": agent["registered_at"],
+            }
+            for agent in self.list_agents(status="pending")
+        ]
+        pending_changes = [
+            {
+                "change_id": item["id"],
+                "agent_id": item["agent_id"],
+                "created_at": item["created_at"],
+            }
+            for item in self.list_pending_changes("pending")
+        ]
+        pending_claims = [
+            {
+                "claim_id": item["id"],
+                "agent_id": item["agent_id"],
+                "kind": item["kind"],
+                "verification_code": item["verification_code"],
+                "created_at": item["created_at"],
+            }
+            for item in self.list_claims("pending")
+        ]
+        with self.transaction() as conn:
+            missing_tokens = [
+                dict(row) for row in conn.execute(
+                    """
+                    SELECT agent_id, name, owner, section
+                    FROM agents
+                    WHERE status = 'active'
+                      AND (bot_token_hash IS NULL OR bot_token_hash = '')
+                    ORDER BY section, name, agent_id
+                    """
+                )
+            ]
+
+        counts = {
+            "newly_stale_agents": len(newly_stale),
+            "connectors_in_error": len(connectors_in_error),
+            "routing_miss_bots": len(miss_bots),
+            "pending_approvals": len(pending_approvals),
+            "pending_changes": len(pending_changes),
+            "pending_claims": len(pending_claims),
+            "active_without_token": len(missing_tokens),
+        }
+        return {
+            "generated_at": self.stamp(),
+            "since_days": since,
+            "since": cutoff,
+            "stale_days": stale_window,
+            "counts": counts,
+            "newly_stale_agents": newly_stale[:20],
+            "connectors_in_error": connectors_in_error[:20],
+            "routing_misses": routing_misses,
+            "pending_approvals": pending_approvals[:20],
+            "pending_changes": pending_changes[:20],
+            "pending_claims": pending_claims[:20],
+            "active_without_token": missing_tokens[:20],
+            "summary": digest_summary(since, counts),
+        }
+
+
+def digest_summary(since: int, counts: dict[str, int]) -> str:
+    parts = [
+        (counts["newly_stale_agents"], "newly stale bot", "newly stale bots"),
+        (counts["connectors_in_error"], "connector in error", "connectors in error"),
+        (counts["routing_miss_bots"], "routing-miss bot", "routing-miss bots"),
+        (counts["pending_approvals"], "pending approval", "pending approvals"),
+        (counts["pending_changes"], "pending change", "pending changes"),
+        (counts["pending_claims"], "pending claim", "pending claims"),
+        (counts["active_without_token"], "active bot without a token", "active bots without a token"),
+    ]
+    items = [
+        f"{count} {singular if count == 1 else plural}"
+        for count, singular, plural in parts
+        if count
+    ]
+    prefix = f"Rollcall digest for the last {since} day{'s' if since != 1 else ''}"
+    if not items:
+        return f"{prefix}: nothing needs attention."
+    return f"{prefix}: " + ", ".join(items) + "."
 
 
 def _cell(value: Any) -> str:

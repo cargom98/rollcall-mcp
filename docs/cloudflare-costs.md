@@ -64,7 +64,7 @@ Warm `who_handles` no longer runs `SELECT * FROM agents`. Cache reloads still re
 
 **CPU.** Waiting on D1, KV, or Workers AI does not count as CPU. Estimates: heartbeat 3 ms, usage 4 ms, register 6 ms, admin 5 ms, overhead 2 ms, warm `who_handles` `4 + 0.008 * bots` ms. Scoring still walks active bots in the isolate, so CPU grows with fleet size, but the D1 scan is gone. At 110 bots that is about 4.9 ms, under the Free 10 ms cap. At 1,100 bots it is about 12.8 ms, over the Free cap.
 
-**Workers AI.** Warm cache: one embed of the query per `who_handles` (80 tokens). Register/update embeds the new document and examples immediately (about 200 tokens) and only when routing text changes. Cached bot documents are not re-billed. The first `who_handles` after migration `0005` backfills missing vectors once.
+**Workers AI.** Warm cache: one embed of the query per `who_handles` (80 tokens). Register/update embeds the new document and examples immediately (about 200 tokens) and only when routing text changes. Cached bot documents are not re-billed. The first `who_handles` after migration `0006` backfills missing vectors once.
 
 **Storage.** Inventory, audit, and 384-float JSON vectors for a few hundred bots stay well under 5 GB.
 

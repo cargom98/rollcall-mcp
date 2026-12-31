@@ -29,7 +29,7 @@ READ = {
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health", "list_pending_changes",
-    "list_claims",
+    "list_claims", "check_new_agent", "digest", "token_hygiene",
 }
 MANAGE = {
     "approve_agent", "reject_agent", "retire_agent",
@@ -81,6 +81,11 @@ def args_for(name):
         return {"claim_id": 1}
     if name in {"reissue_bot_token", "revoke_bot_token"}:
         return {"agent_id": "missing-bot"}
+    if name == "check_new_agent":
+        return {
+            "name": "Pool Helper",
+            "description": "Monitor the swimming pool temperature and chemistry.",
+        }
     return {"agent_id": "pool"} if name in STATUS | {"get_agent"} else {}
 
 
@@ -439,8 +444,15 @@ def test_stdio_scopes_audit_and_mid_session_revoke(store, db_path, tmp_path, sco
 
                 assert not (await other_admin.call_tool("list_agents", {})).isError
                 assert calls(store)[-1]["changes"]["key_label"] == "other-reader"
-                assert not (await agent.call_tool(
+                heartbeat = await agent.call_tool(
                     "heartbeat", {"agent_id": "pool", "bot_token": pool_token}
+                )
+                if scope == "manage":
+                    assert heartbeat.isError
+                else:
+                    assert not heartbeat.isError
+                assert not (await agent.call_tool(
+                    "who_handles", {"request": "Monitor the swimming pool temperature."}
                 )).isError
 
     with log_path.open("w") as errlog:

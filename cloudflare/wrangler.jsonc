@@ -46,6 +46,9 @@
   ],
   "vars": {
     "ROLLCALL_STALE_DAYS": "14",
+    "ROLLCALL_CHECK_MERGE_OVERLAP": "0.50",
+    "ROLLCALL_CHECK_EXTEND_OVERLAP": "0.35",
+    "ROLLCALL_CHECK_EXTEND_MATCH": "",
     "ALLOW_STATIC_KEYS": "true",
     "STATIC_ADMIN_SCOPE": "manage",
     "OWNER_AUTH_MODE": "github",
@@ -56,8 +59,14 @@
     "ADMIN_AGENT_IDS": "",
     "ADMIN_KEY_AGENT_ID": "",
     "ADMIN_READ_KEY_AGENT_ID": "",
-    "REQUIRE_BOT_TOKENS": "true"
+    "REQUIRE_BOT_TOKENS": "true",
+    "BOT_TOKEN_TTL_DAYS": "0",
+    "ENABLE_DIGEST_CRON": "false"
   },
+  // Optional weekly digest. Leave triggers unset so the cron stays disabled.
+  // To enable later: set ENABLE_DIGEST_CRON to "true" and add
+  // "triggers": { "crons": ["0 14 * * 1"] }
+  // Do not deploy from this change.
   "secrets": {
     "required": ["CONNECTOR_KEY", "ADMIN_KEY"]
   }

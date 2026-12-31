@@ -15,7 +15,7 @@ tools_list:
       - claim_agent
       - collect_token
   admin_read:
-    count: 11
+    count: 14
     tools:
       - list_agents
       - get_agent
@@ -28,8 +28,11 @@ tools_list:
       - connector_health
       - list_pending_changes
       - list_claims
+      - check_new_agent
+      - digest
+      - token_hygiene
   admin_manage:
-    count: 29
+    count: 32
     tools:
       - register_agent
       - update_agent
@@ -51,6 +54,9 @@ tools_list:
       - connector_health
       - list_pending_changes
       - list_claims
+      - check_new_agent
+      - digest
+      - token_hygiene
       - approve_agent
       - reject_agent
       - retire_agent
@@ -119,6 +125,15 @@ tools:
     scopes: [admin_read, admin_manage]
     required: []
   list_claims:
+    scopes: [admin_read, admin_manage]
+    required: []
+  check_new_agent:
+    scopes: [admin_read, admin_manage]
+    required: [name, description]
+  digest:
+    scopes: [admin_read, admin_manage]
+    required: []
+  token_hygiene:
     scopes: [admin_read, admin_manage]
     required: []
   approve_agent:
@@ -686,3 +701,83 @@ scenarios:
         expect:
           changes.0.agent_id: 00000000-aaaa-bbbb-cccc-ddddeeeeffff
           changes.0.status: pending
+  - name: retire revokes token and uncollected claims
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: hotel-one
+          name: Hotel Finder
+          purpose: Find and compare hotel rooms for trips.
+          owner: Carlos Gomez
+          section: Family
+        expect:
+          created: true
+        save:
+          bot_token: bot_token
+      - scope: admin_manage
+        tool: approve_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          status: active
+      - scope: admin_read
+        tool: token_hygiene
+        args: {}
+        expect:
+          ready_for_require_bot_tokens: true
+          tokens.0.agent_id: hotel-one
+      - scope: admin_manage
+        tool: retire_agent
+        args:
+          agent_id: hotel-one
+        expect:
+          status: retired
+      - scope: agent
+        tool: heartbeat
+        args:
+          agent_id: hotel-one
+          bot_token: $bot_token
+        expect:
+          error: true
+      - scope: admin_read
+        tool: token_hygiene
+        args: {}
+        expect:
+          tokens: []
+          ready_for_require_bot_tokens: true
+  - name: admin digest is hidden from agents
+    steps:
+      - scope: agent
+        tool: register_agent
+        args:
+          agent_id: digest-bot
+          name: Digest Bot
+          purpose: Cover weekly digest contract checks.
+          owner: Owner
+          section: GM
+          connectors: [gmail]
+          accounts: [Owner Gmail]
+        expect:
+          created: true
+          agent.status: pending
+      - scope: agent
+        tool: digest
+        args: {}
+        expect:
+          error: true
+      - scope: admin_read
+        tool: digest
+        args:
+          since: 7
+        expect:
+          since_days: 7
+          counts.pending_approvals: 1
+          pending_approvals.0.agent_id: digest-bot
+      - scope: admin_manage
+        tool: digest
+        args: {}
+        expect:
+          since_days: 7
+          counts.pending_approvals: 1
+

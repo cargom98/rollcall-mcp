@@ -23,6 +23,17 @@ export function requireBotTokens(flag: string | undefined): boolean {
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
+/** Optional token lifetime. 0 (the default) means tokens do not expire. */
+export function tokenTtlDays(flag: string | undefined): number {
+  const raw = (flag ?? "0").trim();
+  if (!raw) return 0;
+  const days = Number(raw);
+  if (!Number.isInteger(days) || days <= 0) return 0;
+  return days;
+}
+
+export const LAST_USED_THROTTLE_MS = 60 * 60 * 1000;
+
 function randomUrlSafe(prefix: string): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
