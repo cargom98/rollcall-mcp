@@ -52,6 +52,7 @@ By default the SQLite database is `/workspace/rollcall-data/rollcall.db`. The em
 | `ADMIN_AGENT_IDS` | unset | Comma-separated admin bot ids. When set, admin tools require `caller_agent_id` and a key bound with `--agent-id`. |
 | `REQUIRE_BOT_TOKENS` | `true` | When true, unclaimed records cannot be written or read with `get_my_record`. Set `false` only while an existing fleet claims tokens. |
 | `BOT_TOKEN_PEPPER` | unset | Optional secret mixed into bot-token hashes. Changing it invalidates every token. |
+| `BOT_TOKEN_TTL_DAYS` | `0` | Optional token lifetime in days. `0` means tokens do not expire. Applies to tokens issued after the setting is on. |
 
 If you override `ROLLCALL_DB`, put it in a dedicated directory owned by the current user with permission `0700`. The default data directory is created as `0700` and the database files as `0600`.
 
@@ -76,7 +77,7 @@ Admin keys are created from the owner's shell. The create command prints the key
 ./venv/bin/rollcall admin-key revoke --label inventory-reader
 ```
 
-- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`
+- **read**: `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`, `token_hygiene`
 - **manage**: all agent tools, all read tools, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, and `revoke_bot_token`
 
 Labels stay reserved after revocation. Use a new label for a replacement key. Copy the printed key into the admin connector config. Do not commit it.

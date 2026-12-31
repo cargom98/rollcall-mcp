@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Token hygiene on the local server and the Cloudflare Worker: `bot_token_last_used_at` is recorded when a bot token authenticates a call. The Worker writes last-used at most about once an hour per token.
+- Admin read tool `token_hygiene(days=30)` lists tokens by last use, flags tokens unused for N days, and lists active agents that still have no token as a readiness check before `REQUIRE_BOT_TOKENS=true`.
+- Optional `BOT_TOKEN_TTL_DAYS` (default 0, expiry off). New tokens issued while it is set receive `bot_token_expires_at`. Existing tokens stay valid until reissued.
+- SQLite upgrade adds the new columns on open. D1 migration `0005_token_hygiene.sql`.
+
+### Changed
+- `retire_agent` revokes the bot token and rejects pending claims plus approved claims that have not been collected. Retired agents cannot collect a token.
+- Opening an existing database, or applying `0005`, also closes leftover tokens and uncollected claims on agents that are already retired.
+- Admin read is 12 tools. Admin manage is 30.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

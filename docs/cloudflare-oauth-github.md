@@ -11,8 +11,8 @@ The consent page grants exactly one rollcall scope, plus `offline_access` so the
 | Scope | Tool count | Tools |
 | --- | --- | --- |
 | `agent` | 9 | `register_agent`, `update_agent`, `heartbeat`, `report_usage`, `who_handles`, `get_my_record`, `route_feedback`, `claim_agent`, `collect_token` |
-| `admin:read` | 11 | `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims` |
-| `admin:manage` | 29 | every `agent` tool, every `admin:read` tool, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, `revoke_bot_token` |
+| `admin:read` | 12 | `list_agents`, `get_agent`, `find_overlaps`, `access_vs_use`, `stale_agents`, `blast_radius`, `export_inventory`, `routing_misses`, `connector_health`, `list_pending_changes`, `list_claims`, `token_hygiene` |
+| `admin:manage` | 30 | every `agent` tool, every `admin:read` tool, plus `approve_agent`, `reject_agent`, `retire_agent`, `approve_pending_change`, `reject_pending_change`, `approve_claim`, `reject_claim`, `reissue_bot_token`, `revoke_bot_token` |
 
 `admin:read` cannot call agent write tools or manage tools. `admin:manage` is the owner connector.
 

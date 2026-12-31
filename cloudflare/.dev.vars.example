@@ -12,6 +12,8 @@ ADMIN_KEY=replace-with-a-local-admin-key
 # REQUIRE_BOT_TOKENS=true
 # Optional pepper mixed into token hashes. Leave unset unless both sides share it.
 # BOT_TOKEN_PEPPER=
+# Optional token lifetime in days. 0 (default) means tokens do not expire.
+# BOT_TOKEN_TTL_DAYS=0
 SESSION_SECRET=replace-with-a-long-random-session-secret
 GITHUB_CLIENT_ID=replace-with-github-oauth-client-id
 GITHUB_CLIENT_SECRET=replace-with-github-oauth-client-secret

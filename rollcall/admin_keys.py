@@ -21,7 +21,7 @@ READ_TOOLS = frozenset({
     "list_agents", "get_agent", "find_overlaps", "access_vs_use",
     "stale_agents", "blast_radius", "export_inventory",
     "routing_misses", "connector_health", "list_pending_changes",
-    "list_claims",
+    "list_claims", "token_hygiene",
 })
 MANAGE_TOOLS = frozenset({
     "approve_agent", "reject_agent", "retire_agent",

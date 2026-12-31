@@ -33,6 +33,7 @@ export default defineConfig({
             ADMIN_KEY_AGENT_ID: "",
             ADMIN_READ_KEY_AGENT_ID: "",
             REQUIRE_BOT_TOKENS: "true",
+            BOT_TOKEN_TTL_DAYS: "0",
           },
         },
       };

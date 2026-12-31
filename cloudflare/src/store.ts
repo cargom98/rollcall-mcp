@@ -7,8 +7,10 @@ import {
   MAX_OPEN_CLAIMS,
   parseClaimSecret,
   parseToken,
+  LAST_USED_THROTTLE_MS,
   requireBotTokens,
   SAVE_NOTICE,
+  tokenTtlDays,
   tokensMatch,
   verificationCode,
 } from "./bot-tokens";
@@ -44,6 +46,8 @@ function decode(row: AgentRow): AgentRecord {
   delete result.bot_token_hash;
   delete result.bot_token_issued_at;
   delete result.bot_token_revoked_at;
+  delete result.bot_token_last_used_at;
+  delete result.bot_token_expires_at;
   for (const key of v.LIST_FIELDS) {
     result[key] = result[key] != null ? JSON.parse(String(result[key])) : [];
   }
@@ -66,6 +70,7 @@ export class Store {
   clock: () => Date;
   requireTokens: boolean;
   tokenPepper: string;
+  tokenTtlDays: number;
 
   constructor(opts: {
     db: D1Database;
@@ -75,6 +80,7 @@ export class Store {
     clock?: () => Date;
     requireBotTokens?: string;
     botTokenPepper?: string;
+    botTokenTtlDays?: string;
   }) {
     this.db = opts.db;
     this.ai = opts.ai ?? null;
@@ -83,6 +89,7 @@ export class Store {
     this.clock = opts.clock ?? (() => new Date());
     this.requireTokens = requireBotTokens(opts.requireBotTokens);
     this.tokenPepper = opts.botTokenPepper ?? "";
+    this.tokenTtlDays = tokenTtlDays(opts.botTokenTtlDays);
   }
 
   now(): Date {
@@ -382,8 +389,45 @@ export class Store {
 
   async setStatus(aid: string, status: "active" | "rejected" | "retired"): Promise<AgentRecord> {
     const id = v.agentId(aid);
-    const action = { active: "approve", rejected: "reject", retired: "retire" }[status];
-    return this.apply(await this.get(id), { status }, "admin", action);
+    if (status !== "retired") {
+      const action = { active: "approve", rejected: "reject", retired: "retire" }[status];
+      return this.apply(await this.get(id), { status }, "admin", action);
+    }
+    const current = await this.get(id);
+    const stamp = this.stamp();
+    const row = await this.db
+      .prepare("SELECT bot_token_hash FROM agents WHERE agent_id = ?")
+      .bind(id)
+      .first<{ bot_token_hash: string | null }>();
+    const statements: D1PreparedStatement[] = [];
+    if (current.status !== "retired") {
+      statements.push(
+        this.db
+          .prepare("UPDATE agents SET status = 'retired', updated_at = ? WHERE agent_id = ?")
+          .bind(stamp, id),
+      );
+    }
+    if (row?.bot_token_hash) {
+      statements.push(
+        this.db
+          .prepare(
+            "UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL WHERE agent_id = ?",
+          )
+          .bind(stamp, id),
+      );
+    }
+    statements.push(
+      this.db
+        .prepare(
+          "UPDATE bot_claims SET status = 'rejected', resolved_at = ?, resolved_by = 'admin' WHERE agent_id = ? AND status IN ('pending', 'approved')",
+        )
+        .bind(stamp, id),
+    );
+    await this.db.batch(statements);
+    if (current.status !== "retired") {
+      await this.audit("admin", id, "retire", { status: { old: current.status, new: "retired" } });
+    }
+    return this.get(id);
   }
 
   async myRecord(aid: string): Promise<Record<string, unknown>> {
@@ -775,17 +819,35 @@ export class Store {
     return row?.bot_token_hash ?? null;
   }
 
+  private tokenExpiresAt(): string | null {
+    if (!this.tokenTtlDays) return null;
+    return iso(new Date(this.now().getTime() + this.tokenTtlDays * 86400000));
+  }
+
   async issueToken(aid: string, actor: Role): Promise<string> {
     const token = generateToken();
     const stamp = this.stamp();
     await this.db
       .prepare(
-        "UPDATE agents SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL WHERE agent_id = ?",
+        "UPDATE agents SET bot_token_hash = ?, bot_token_issued_at = ?, bot_token_revoked_at = NULL, bot_token_last_used_at = NULL, bot_token_expires_at = ? WHERE agent_id = ?",
       )
-      .bind(await hashToken(token, this.tokenPepper), stamp, aid)
+      .bind(await hashToken(token, this.tokenPepper), stamp, this.tokenExpiresAt(), aid)
       .run();
     await this.audit(actor, aid, "bot_token_issue", { issued: true });
     return token;
+  }
+
+  private async touchTokenUse(aid: string, lastUsed: string | null): Promise<void> {
+    if (lastUsed) {
+      const previous = Date.parse(lastUsed);
+      if (Number.isFinite(previous) && this.now().getTime() - previous < LAST_USED_THROTTLE_MS) {
+        return;
+      }
+    }
+    await this.db
+      .prepare("UPDATE agents SET bot_token_last_used_at = ? WHERE agent_id = ?")
+      .bind(this.stamp(), aid)
+      .run();
   }
 
   async authorizeBotToken(
@@ -805,19 +867,32 @@ export class Store {
       }
     }
     const row = await this.db
-      .prepare("SELECT bot_token_hash, bot_token_revoked_at FROM agents WHERE agent_id = ?")
+      .prepare(
+        "SELECT bot_token_hash, bot_token_revoked_at, bot_token_expires_at, bot_token_last_used_at FROM agents WHERE agent_id = ?",
+      )
       .bind(id)
-      .first<{ bot_token_hash: string | null; bot_token_revoked_at: string | null }>();
+      .first<{
+        bot_token_hash: string | null;
+        bot_token_revoked_at: string | null;
+        bot_token_expires_at: string | null;
+        bot_token_last_used_at: string | null;
+      }>();
     if (!row) throw new RollcallError("Agent is not registered.");
     const stored = row.bot_token_hash;
     let reason: string | null = null;
     if (stored) {
       if (!parsed) reason = invalid ? "mismatch" : "missing";
       else if (!(await tokensMatch(parsed, stored, this.tokenPepper))) reason = "mismatch";
+      else if (row.bot_token_expires_at && Date.parse(row.bot_token_expires_at) <= this.now().getTime()) {
+        reason = "expired";
+      }
     } else if (row.bot_token_revoked_at || this.requireTokens) {
       reason = !parsed && !invalid ? "unclaimed" : "mismatch";
     }
-    if (!reason) return;
+    if (!reason) {
+      if (stored && parsed) await this.touchTokenUse(id, row.bot_token_last_used_at);
+      return;
+    }
     await this.audit(actor, id, "bot_token", { decision: "denied_bot_token", tool, reason });
     throw new RollcallError("bot_token is required and must match this agent.");
   }
@@ -921,7 +996,8 @@ export class Store {
         invalid = true;
       }
     }
-    await this.get(id);
+    const agent = await this.get(id);
+    if (agent.status === "retired") throw new RollcallError("Retired agents cannot collect a bot token.");
     const row = await this.db
       .prepare("SELECT * FROM bot_claims WHERE id = ?")
       .bind(cid)
@@ -968,7 +1044,9 @@ export class Store {
     await this.get(id);
     const stamp = this.stamp();
     await this.db
-      .prepare("UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ? WHERE agent_id = ?")
+      .prepare(
+        "UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL WHERE agent_id = ?",
+      )
       .bind(stamp, id)
       .run();
     await this.db
@@ -990,7 +1068,9 @@ export class Store {
     await this.get(id);
     const stamp = this.stamp();
     await this.db
-      .prepare("UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ? WHERE agent_id = ?")
+      .prepare(
+        "UPDATE agents SET bot_token_hash = NULL, bot_token_revoked_at = ?, bot_token_expires_at = NULL WHERE agent_id = ?",
+      )
       .bind(stamp, id)
       .run();
     await this.db
@@ -1001,6 +1081,83 @@ export class Store {
       .run();
     await this.audit("admin", id, "revoke_bot_token", { revoked: true });
     return { agent_id: id, revoked: true };
+  }
+
+  async tokenHygiene(days: unknown = 30): Promise<Record<string, unknown>> {
+    const window = v.integer(days, "days", 1, v.MAX_DAYS);
+    const now = this.now();
+    const cutoff = new Date(now.getTime() - window * 86400000);
+    const rows = await this.db
+      .prepare(
+        `SELECT agent_id, name, owner, section, status,
+                bot_token_hash, bot_token_issued_at, bot_token_last_used_at, bot_token_expires_at
+         FROM agents`,
+      )
+      .all<{
+        agent_id: string;
+        name: string;
+        owner: string;
+        section: string;
+        status: string;
+        bot_token_hash: string | null;
+        bot_token_issued_at: string | null;
+        bot_token_last_used_at: string | null;
+        bot_token_expires_at: string | null;
+      }>();
+    const tokens: Record<string, unknown>[] = [];
+    const unused: Record<string, unknown>[] = [];
+    const missing: Record<string, unknown>[] = [];
+    for (const row of rows.results ?? []) {
+      if (row.bot_token_hash) {
+        const lastUsed = row.bot_token_last_used_at;
+        const issued = row.bot_token_issued_at;
+        const activity = lastUsed || issued;
+        const unusedFlag = !activity || Date.parse(activity) < cutoff.getTime();
+        const expires = row.bot_token_expires_at;
+        const item = {
+          agent_id: row.agent_id,
+          name: row.name,
+          status: row.status,
+          issued_at: issued,
+          last_used_at: lastUsed,
+          expires_at: expires,
+          unused: unusedFlag,
+          expired: Boolean(expires && Date.parse(expires) <= now.getTime()),
+        };
+        tokens.push(item);
+        if (unusedFlag) unused.push(item);
+      } else if (row.status === "active") {
+        missing.push({
+          agent_id: row.agent_id,
+          name: row.name,
+          owner: row.owner,
+          section: row.section,
+          status: row.status,
+        });
+      }
+    }
+    const byLastUse = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+      const aUsed = a.last_used_at != null;
+      const bUsed = b.last_used_at != null;
+      if (aUsed !== bUsed) return aUsed ? 1 : -1;
+      const stamp = String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? ""));
+      return stamp || String(a.agent_id).localeCompare(String(b.agent_id));
+    };
+    tokens.sort(byLastUse);
+    unused.sort(byLastUse);
+    missing.sort((a, b) => String(a.agent_id).localeCompare(String(b.agent_id)));
+    const ready = missing.length === 0;
+    return {
+      days: window,
+      since: iso(cutoff),
+      tokens,
+      unused_tokens: unused,
+      active_without_token: missing,
+      ready_for_require_bot_tokens: ready,
+      readiness: ready
+        ? "Every active agent has a bot token. REQUIRE_BOT_TOKENS=true is safe to keep on."
+        : "Readiness check before REQUIRE_BOT_TOKENS=true: these active agents have no token and would be locked out of writes and get_my_record.",
+    };
   }
 }
 

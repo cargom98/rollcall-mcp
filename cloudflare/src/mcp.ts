@@ -286,7 +286,7 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
   add("reject_agent", "Reject a bot so it is excluded from routing.", { agent_id: z.string() }, (args) =>
     store.setStatus(String(args.agent_id), "rejected"),
   );
-  add("retire_agent", "Retire a bot while retaining its record and audit history.", { agent_id: z.string() }, (args) =>
+  add("retire_agent", "Retire a bot, revoke its token, and reject open or uncollected claims.", { agent_id: z.string() }, (args) =>
     store.setStatus(String(args.agent_id), "retired"),
   );
 
@@ -361,6 +361,12 @@ export function createServer(store: Store, scope: Scope, auth: AuthProps, env: E
     async (args) => ({
       claims: await store.listClaims(args.status == null ? "pending" : String(args.status)),
     }),
+  );
+  add(
+    "token_hygiene",
+    "List bot tokens by last use, flag tokens unused for N days, and list active agents that still have no token. Use the missing-token list as a readiness check before REQUIRE_BOT_TOKENS=true.",
+    { days: z.number().int().optional() },
+    (args) => store.tokenHygiene(args.days ?? 30),
   );
   add(
     "approve_claim",

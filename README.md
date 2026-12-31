@@ -91,7 +91,7 @@ Create keys from the owner's shell:
     /workspace/rollcall/venv/bin/rollcall admin-key list
     /workspace/rollcall/venv/bin/rollcall admin-key revoke --label inventory-reader
 
-- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, and list_pending_changes.
+- **read**: exposes list_agents, get_agent, find_overlaps, access_vs_use, stale_agents, blast_radius, export_inventory, routing_misses, connector_health, list_pending_changes, list_claims, and token_hygiene.
 - **manage**: exposes all agent tools plus all read tools, and approve_agent, reject_agent, retire_agent, approve_pending_change, and reject_pending_change.
 
 The create command prints the new key once, to stdout. Copy it directly into the connector's private configuration. The database stores only its SHA-256 hash, along with the label, scope, creation time, last-used time, and revocation time. A lost key cannot be recovered; revoke it and create another. Listing keys shows labels, scopes, and timestamps only.
@@ -147,7 +147,7 @@ The client should send only the fields it intends to set. Null values are reject
 | get_agent(agent_id) | Returns one agent, all of its aggregated usage, and its 100 most recent audit entries. |
 | approve_agent(agent_id) | Sets status to active. Also restores a rejected or retired agent. |
 | reject_agent(agent_id) | Sets status to rejected. |
-| retire_agent(agent_id) | Sets status to retired. Retains the record; does not revoke the bot's actual access. |
+| retire_agent(agent_id) | Sets status to retired, revokes the bot token, and rejects open claims and approved claims that have not been collected. Retains the record; does not revoke the bot's actual connector access. |
 | find_overlaps(threshold=0.5) | Compares active and pending agents. Returns pairs whose score is at least the threshold and greater than zero, each with shared_terms, shared connectors and accounts, and a recommendation (merge, split responsibilities, or fine) with a one-sentence why. |
 | access_vs_use(days=30) | For active and pending agents, flags declared connectors with no reported usage in the window and connectors used in the window but not declared. Adds concrete actions, such as "Remove connector X from bot Y (declared, no use in 30 days)" and "Declare connector Z on bot Y (used but undeclared)". |
 | stale_agents(days=14) | Returns non-retired agents whose last heartbeat is more than days old or whose review date is before today (UTC), each with a suggested_action. |
@@ -159,6 +159,7 @@ The client should send only the fields it intends to set. Null values are reject
 | approve_pending_change(change_id) | Applies a queued profile change to the bot. Manage scope only. |
 | reject_pending_change(change_id) | Rejects a queued profile change and leaves the bot record unchanged. Manage scope only. |
 | list_claims(status='pending') | Lists bot-token claims, including `verification_code`. Never returns `claim_secret` or its hash. Status may be pending, approved, rejected, or collected. Read and manage. |
+| token_hygiene(days=30) | Lists current bot tokens by last use, flags tokens unused for `days`, and lists active agents that still have no token. The missing-token list is a readiness check before setting `REQUIRE_BOT_TOKENS=true`. Never returns hashes or plaintext tokens. Read and manage. |
 | approve_claim(claim_id) | Approves one claim so that bot can collect its token once, and rejects the other open claims for the same agent. Confirm `verification_code` with the real bot first. Manage scope only. |
 | reject_claim(claim_id) | Rejects a claim and leaves the record without a token. Manage scope only. |
 | reissue_bot_token(agent_id) | Revokes the current hash. The bot must file a new `claim_agent` with its own secret. Manage scope only. |
@@ -178,8 +179,10 @@ The admin connector exposes only the tools permitted by its key. A read key cann
 - **pending_agent_changes**: queued profile diffs for active bots. Status is pending, approved, rejected, or superseded. Existing databases gain this table automatically.
 - **bot_claims**: pending, approved, rejected, or collected token claims. Stores `claim_secret_hash` and the non-secret `verification_code`. Never stores the plaintext secret.
 - **agents.bot_token_hash**: SHA-256 of the bot token, optionally mixed with `BOT_TOKEN_PEPPER`. The hash is never returned by tools or exports.
+- **agents.bot_token_last_used_at**: set when a matching bot token authenticates a call. The Cloudflare Worker writes this at most about once an hour per token.
+- **agents.bot_token_expires_at**: set only when `BOT_TOKEN_TTL_DAYS` is greater than 0 at issue time. Null means the token does not expire.
 
-Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way. Upgrading to 0.6.0 adds token hash columns and `bot_claims`. If the database already has agent rows, rollcall copies it to `backups/<db>.pre-0.6.0` before altering the schema.
+Upgrading from 0.2.0 adds the three routing columns to agents with an empty default and creates the new tables. The migration runs automatically when the database is opened, checks the schema before each change, and never drops or rewrites existing rows. 0.2.0 clients keep working because every new field is optional. Upgrading to 0.5.0 adds `pending_agent_changes` the same way. Upgrading to 0.6.0 adds token hash columns and `bot_claims`. If the database already has agent rows, rollcall copies it to `backups/<db>.pre-0.6.0` before altering the schema. Opening a later database adds `bot_token_last_used_at` and `bot_token_expires_at`, then revokes leftover tokens and uncollected claims on agents that are already retired.
 
 ## Bot identity
 
@@ -193,7 +196,13 @@ Hosts such as Grok Bot share one MCP connector and one OAuth sign-in across ever
 
 **Lost tokens.** `reissue_bot_token` or `rollcall token reissue <agent_id>` revokes the old hash. The bot then files a new `claim_agent` with its own secret, the owner approves after checking the verification code, and the bot collects with `collect_token`. `revoke_bot_token` or `rollcall token revoke <agent_id>` revokes without a replacement. A revoked record cannot be written without a token, even when `REQUIRE_BOT_TOKENS` is false.
 
-**REQUIRE_BOT_TOKENS.** Default is true. Unclaimed records that never had a token cannot be written or read with `get_my_record` until they claim. For a live fleet, set `REQUIRE_BOT_TOKENS=false` during rollout so those never-tokened records stay writable, have every bot claim and collect, then set it back to true. Revoked records still need a collected token.
+**REQUIRE_BOT_TOKENS.** Default is true. Unclaimed records that never had a token cannot be written or read with `get_my_record` until they claim. For a live fleet, set `REQUIRE_BOT_TOKENS=false` during rollout so those never-tokened records stay writable, have every bot claim and collect, then set it back to true. Before turning the flag back on, call `token_hygiene` and confirm `active_without_token` is empty. Revoked records still need a collected token.
+
+**Last use and unused tokens.** A successful bot-token check records `bot_token_last_used_at`. Admins read that with `token_hygiene`. Tokens whose last use, or issue time if never used, is older than `days` (default 30) are listed in `unused_tokens`. The Cloudflare Worker writes last-used at most about once an hour per token so D1 is not updated on every call.
+
+**Retire.** `retire_agent` revokes the current token and rejects pending claims plus approved claims that have not been collected, in the same write. The old token cannot authenticate, and `collect_token` is refused for a retired agent.
+
+**Optional expiry.** `BOT_TOKEN_TTL_DAYS` defaults to `0`, which means tokens do not expire. Set it to a positive number of days to stamp `bot_token_expires_at` on tokens issued after the change. Existing tokens keep a null expiry until they are reissued. An expired token is refused with the same `bot_token` error as a mismatch. Rotate with `reissue_bot_token` or `rollcall token reissue`.
 
 **Grok Bot.** Each bot saves its token in its own bot store (`/cursor/stores/<its store id>`), not `/workspace`, and passes it as the `bot_token` argument. The token appears in that bot's own transcript. Host-attested identity would be stronger if a host offers it.
 

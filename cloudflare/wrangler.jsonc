@@ -56,7 +56,8 @@
     "ADMIN_AGENT_IDS": "",
     "ADMIN_KEY_AGENT_ID": "",
     "ADMIN_READ_KEY_AGENT_ID": "",
-    "REQUIRE_BOT_TOKENS": "true"
+    "REQUIRE_BOT_TOKENS": "true",
+    "BOT_TOKEN_TTL_DAYS": "0"
   },
   "secrets": {
     "required": ["CONNECTOR_KEY", "ADMIN_KEY"]

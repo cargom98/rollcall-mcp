@@ -74,6 +74,8 @@ Admin keys are Worker secrets, not D1 rows. Local `admin_keys` are not copied by
 
 **`0004_claim_secrets.sql`** adds `claim_secret_hash` and `verification_code` on `bot_claims`.
 
+**`0005_token_hygiene.sql`** adds `bot_token_last_used_at` and `bot_token_expires_at` on `agents`. Existing rows keep NULL until a token is used or issued with expiry. The same migration revokes leftover tokens and uncollected claims on agents that are already retired.
+
 `who_handles` runs `SELECT * FROM agents` and then loads all `route_feedback` plus recent `usage_outcomes`. That full scan is why D1 rows read grow with fleet size. See [Cloudflare costs](cloudflare-costs.md).
 
 ## Hybrid routing
@@ -101,7 +103,7 @@ Approving applies the proposed fields as `admin` and records `approve_change` in
 
 ## Bot identity
 
-The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
+The first `register_agent` returns a one-time `bot_token`. D1 stores only the hash. Later writes and `get_my_record` require that token. A successful check updates `bot_token_last_used_at` at most about once an hour per token. `token_hygiene` lists tokens by last use and active agents that still have no token. `retire_agent` revokes the token and rejects uncollected claims. `BOT_TOKEN_TTL_DAYS` defaults to 0 (no expiry). Existing rows with a NULL hash use `claim_agent`, owner approval after checking `verification_code`, and `collect_token` with `claim_secret`. `REQUIRE_BOT_TOKENS` defaults to true. Set it false only while an existing fleet claims tokens. See Bot identity in the README.
 
 ## Rate limiting
 
