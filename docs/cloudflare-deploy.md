@@ -189,6 +189,8 @@ npm install
 
 A normal `./deploy.sh` reuses existing secrets. It still applies any new D1 migrations and deploys the current Worker code.
 
+Migration `0006_routing_index.sql` creates the routing index tables. After it is applied, the first `who_handles` backfills `agent_routing` and `agent_fts` for existing bots and embeds any missing document vectors with Workers AI. No new Cloudflare resource is required. Vectorize stays optional: create an index yourself only if you also set `ROLLCALL_VECTORIZE=true` and bind `VECTORIZE`.
+
 To compile without uploading:
 
 ```sh
@@ -272,6 +274,6 @@ npx wrangler kv namespace delete --namespace-id <oauth-kv-id> --skip-confirmatio
 
 OAuth agent tokens and the migration connector key are not bound to one `agent_id`. The caller still supplies `agent_id`. After a record has a `bot_token`, writes and `get_my_record` need that token. A bot can still lie about its own purpose, connectors, and accounts. The assistant platform adds MCP connectors account-wide, so every bot can see every connector that platform holds.
 
-Apply D1 migrations `0003_bot_tokens.sql`, `0004_claim_secrets.sql`, and `0005_token_hygiene.sql` with the usual `wrangler d1 migrations apply`. `0005` adds last-used and expiry columns and closes leftover tokens and claims on already-retired agents. For an existing fleet, set `REQUIRE_BOT_TOKENS=false` and run `./deploy.sh`, have each bot `claim_agent`, confirm the verification code, approve, then `collect_token` with `claim_secret`. Call `token_hygiene` and confirm `active_without_token` is empty before setting `REQUIRE_BOT_TOKENS=true` and redeploying. `./deploy.sh` copies `REQUIRE_BOT_TOKENS` from the environment into gitignored `wrangler.local.jsonc` when it is set. Optional `BOT_TOKEN_TTL_DAYS` defaults to `0` (no expiry). The full claim flow and runbook are in [Bot identity](bot-identity.md). On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
+Apply D1 migrations `0003_bot_tokens.sql`, `0004_claim_secrets.sql`, `0005_token_hygiene.sql`, and `0006_routing_index.sql` with the usual `wrangler d1 migrations apply`. `0005` adds last-used and expiry columns and closes leftover tokens and claims on already-retired agents. `0006` adds the routing index tables. For an existing fleet, set `REQUIRE_BOT_TOKENS=false` and run `./deploy.sh`, have each bot `claim_agent`, confirm the verification code, approve, then `collect_token` with `claim_secret`. Call `token_hygiene` and confirm `active_without_token` is empty before setting `REQUIRE_BOT_TOKENS=true` and redeploying. `./deploy.sh` copies `REQUIRE_BOT_TOKENS` from the environment into gitignored `wrangler.local.jsonc` when it is set. Optional `BOT_TOKEN_TTL_DAYS` defaults to `0` (no expiry). The full claim flow and runbook are in [Bot identity](bot-identity.md). On Grok Bot, each bot stores the token and claim secret in `/cursor/stores/<its store id>`, not `/workspace`.
 
 Mitigations are bot tokens, pending approval, the approval lock on active records, scoped admin tokens, short-lived OAuth tokens, rate limits, the audit log, and `access_vs_use`. Agent credentials cannot call admin tools. `who_handles` never returns connectors or accounts. Full inventory stays admin-only.

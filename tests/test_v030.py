@@ -217,6 +217,7 @@ def test_embedding_cache_written(store, db_path):
     store.who_handles("Draft a LinkedIn post")
     conn = sqlite3.connect(db_path)
     assert conn.execute("SELECT count(*) FROM embedding_cache").fetchone()[0] > 0
+    assert conn.execute("SELECT count(*) FROM agent_routing WHERE document_vector IS NOT NULL").fetchone()[0] > 0
     conn.close()
 
 

@@ -18,9 +18,10 @@ from .admin_keys import AdminKeys
 from . import bot_tokens
 from . import validation as v
 from . import embeddings
+from . import routing_index
 from .matching import quality_hints, rank, stale_days
 from . import precheck
-from .similarity import blast, blast_weights, overlaps, route
+from .similarity import blast, blast_weights, overlaps, route, tokenize
 from .validation import RollcallError
 
 DEFAULT_DB = Path("/workspace/rollcall-data/rollcall.db")
@@ -121,7 +122,7 @@ CREATE TABLE IF NOT EXISTS pending_agent_changes (
 );
 CREATE INDEX IF NOT EXISTS pending_agent_changes_status ON pending_agent_changes(status, id);
 CREATE INDEX IF NOT EXISTS pending_agent_changes_agent ON pending_agent_changes(agent_id, status);
-"""
+""" + routing_index.SCHEMA
 
 AGENT_COLUMNS = (
     "agent_id", "name", "purpose", "owner", "section", "connectors", "accounts",
@@ -265,6 +266,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
               AND agent_id IN (SELECT agent_id FROM agents WHERE status = 'retired')
             """
         )
+    routing_index.ensure_schema(conn)
 
 
 def database_path() -> Path:
@@ -474,7 +476,10 @@ class Store(AdminKeys):
             [*[_encode(k, value) for k, value in values.items()], old["agent_id"]],
         )
         self._audit(conn, stamp, actor, old["agent_id"], action, changes)
-        return self._get(conn, old["agent_id"])
+        record = self._get(conn, old["agent_id"])
+        if action != "heartbeat":
+            routing_index.index_agent(conn, record, stamp)
+        return record
 
     @staticmethod
     def _diff(old: dict[str, Any], fields: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -571,6 +576,7 @@ class Store(AdminKeys):
                 conn, stamp, actor, aid, "create",
                 {k: {"old": None, "new": record[k]} for k in AGENT_COLUMNS},
             )
+            routing_index.index_agent(conn, record, stamp)
             token = self._issue_token(conn, aid, stamp, actor)
             record = self._get(conn, aid)
             return {
@@ -1317,13 +1323,18 @@ class Store(AdminKeys):
 
     def who_handles(self, request: str, mode: str = "auto") -> dict[str, Any]:
         request = v.text(request, "request")
+        with self.transaction(write=True) as conn:
+            routing_index.backfill(conn, self.stamp())
         with self.transaction() as conn:
-            agents = self._all(conn)
+            agents, stored = routing_index.load_active(conn)
+            fts_hits = routing_index.fts_match(conn, tokenize(request))
             feedback = self._feedback(conn)
             health = self._health(conn)
+        if mode != "lexical" and any(item.get("document") is None for item in stored.values()):
+            stored = None
         return rank(
             agents, request, store=self, feedback=feedback, health=health,
-            now=self.now(), mode=mode,
+            now=self.now(), mode=mode, stored=stored, fts_hits=fts_hits,
         )
 
     def check_new_agent(

@@ -160,7 +160,7 @@ cd cloudflare
 ./deploy.sh
 ```
 
-A normal `./deploy.sh` without that export leaves the tracked default `true`. For local `wrangler dev`, set the same flag in `.dev.vars` as shown in `.dev.vars.example`. Apply D1 migrations `0003_bot_tokens.sql`, `0004_claim_secrets.sql`, and `0005_token_hygiene.sql` with the usual `wrangler d1 migrations apply`.
+A normal `./deploy.sh` without that export leaves the tracked default `true`. For local `wrangler dev`, set the same flag in `.dev.vars` as shown in `.dev.vars.example`. Apply D1 migrations `0003_bot_tokens.sql`, `0004_claim_secrets.sql`, `0005_token_hygiene.sql`, and `0006_routing_index.sql` with the usual `wrangler d1 migrations apply`.
 
 `BOT_TOKEN_PEPPER` is optional. For local Worker development it belongs in gitignored `.dev.vars`. For a deployed Worker, store it as a Worker secret or another private binding. Do not put it in `wrangler.jsonc`.
 

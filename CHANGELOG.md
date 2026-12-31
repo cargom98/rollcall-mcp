@@ -19,6 +19,7 @@
 - Configurable recommendation thresholds: `ROLLCALL_CHECK_MERGE_OVERLAP` (default 0.50), `ROLLCALL_CHECK_EXTEND_OVERLAP` (default 0.35), and `ROLLCALL_CHECK_EXTEND_MATCH` (default: the who_handles strong threshold). Call arguments `merge_threshold`, `extend_threshold`, and `match_threshold` override those defaults.
 
 ### Changed
+- `who_handles` uses a persisted routing index: FTS5 for the BM25 leg and embeddings stored on register/update. Existing databases backfill on open (local) or on the first routing call after D1 migration `0006_routing_index.sql`. Hybrid weights, `does_not_handle`, feedback boosts, and stale/error warnings are unchanged.
 - `retire_agent` revokes the bot token and rejects pending claims plus approved claims that have not been collected. Retired agents cannot collect a token.
 - Opening an existing database, or applying `0005`, also closes leftover tokens and uncollected claims on agents that are already retired.
 - Agent tools/list stays 9. Admin read is 14. Admin manage is 32.

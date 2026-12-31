@@ -1,11 +1,13 @@
 import { applyD1Migrations, reset, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { clearRoutingCache } from "../src/routing-index";
 
 export const CONNECTOR = "test-connector-key-value-not-a-real-secret";
 export const ADMIN = "test-admin-key-value-not-a-real-secret-xx";
 export const ADMIN_READ = "test-admin-read-key-value-not-a-real-secret";
 
 export async function resetDb(): Promise<void> {
+  clearRoutingCache();
   await reset();
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 }

@@ -29,6 +29,18 @@ import {
   recommend,
   resolveMatchThreshold,
 } from "./precheck";
+import {
+  backfillRoutingIndex,
+  cacheFeedbackVectors,
+  cacheHealth,
+  cachedFeedbackVectors,
+  cachedHealth,
+  ftsMatch,
+  indexAgent,
+  loadRoutingSnapshot,
+  noteRoutingWrite,
+  semanticCandidates,
+} from "./routing-index";
 import { blast, blastWeights, overlaps, tokenize } from "./similarity";
 import type { AgentRecord, Role, Routine } from "./types";
 import * as v from "./validation";
@@ -88,6 +100,8 @@ export class Store {
     ROLLCALL_CHECK_EXTEND_OVERLAP?: string;
     ROLLCALL_CHECK_EXTEND_MATCH?: string;
   };
+  vectorize: VectorizeIndex | null;
+  vectorizeEnabled: boolean;
 
   constructor(opts: {
     db: D1Database;
@@ -101,6 +115,8 @@ export class Store {
     checkMergeOverlap?: string;
     checkExtendOverlap?: string;
     checkExtendMatch?: string;
+    vectorize?: VectorizeIndex | null;
+    vectorizeEnabled?: string | boolean;
   }) {
     this.db = opts.db;
     this.ai = opts.ai ?? null;
@@ -115,6 +131,17 @@ export class Store {
       ROLLCALL_CHECK_EXTEND_OVERLAP: opts.checkExtendOverlap,
       ROLLCALL_CHECK_EXTEND_MATCH: opts.checkExtendMatch,
     };
+    this.vectorize = opts.vectorize ?? null;
+    const flag = opts.vectorizeEnabled;
+    this.vectorizeEnabled = flag === true || String(flag ?? "").trim().toLowerCase() === "true";
+  }
+
+  embedFn(): EmbedFn {
+    return this.embedOverride ?? (this.ai ? (batch) => embedWithAi(this.ai!, batch) : async () => null);
+  }
+
+  async indexRecord(record: AgentRecord): Promise<void> {
+    await indexAgent(this.db, record, this.embedFn(), this.stamp(), this.vectorizeEnabled ? this.vectorize : null);
   }
 
   now(): Date {
@@ -163,7 +190,9 @@ export class Store {
       .bind(...Object.entries(values).map(([k, value]) => encode(k, value)), old.agent_id)
       .run();
     await this.audit(actor, old.agent_id, action, changes);
-    return this.get(old.agent_id);
+    const record = await this.get(old.agent_id);
+    if (action !== "heartbeat") await this.indexRecord(record);
+    return record;
   }
 
   async register(
@@ -217,6 +246,12 @@ export class Store {
     const changes: Record<string, unknown> = {};
     for (const k of AGENT_COLUMNS) changes[k] = { old: null, new: record[k] };
     await this.audit(actor, id, "create", changes);
+    await this.indexRecord({
+      ...(record as unknown as AgentRecord),
+      example_requests: (record.example_requests as string[]) ?? [],
+      keywords: (record.keywords as string[]) ?? [],
+      does_not_handle: (record.does_not_handle as string[]) ?? [],
+    });
     const token = await this.issueToken(id, actor);
     const stored = await this.get(id);
     return {
@@ -471,6 +506,7 @@ export class Store {
       .bind(id, req, out, stamp)
       .run();
     await this.audit(actor, id, "route_feedback", { request: req, outcome: out });
+    await noteRoutingWrite(this.db);
     return {
       feedback_id: inserted.meta.last_row_id,
       agent_id: id,
@@ -584,32 +620,61 @@ export class Store {
 
   async whoHandles(request: string, mode: "auto" | "lexical" | "hybrid" = "auto"): Promise<Record<string, unknown>> {
     const req = v.text(request, "request");
-    const agents = await this.all();
-    const feedback = await this.feedback();
-    const health = await this.health();
+    await backfillRoutingIndex(
+      this.db,
+      this.embedFn(),
+      this.stamp(),
+      this.vectorizeEnabled ? this.vectorize : null,
+    );
+    const snapshot = await loadRoutingSnapshot(this.db);
+    const health = cachedHealth() ?? await this.health();
+    cacheHealth(health);
+    const ftsHits = await ftsMatch(this.db, req);
+    let agents = snapshot.agents;
+    let stored = snapshot.stored;
     let vectors: number[][] | null = null;
     if (mode !== "lexical") {
-      const active = agents.filter((a) => a.status === "active");
-      const texts = [req];
-      for (const agent of active) {
-        texts.push(document(agent));
-        texts.push(...(agent.example_requests ?? []));
+      const queryVec = await this.embedTexts([req]);
+      let feedbackVecs = cachedFeedbackVectors();
+      if (feedbackVecs === undefined) {
+        feedbackVecs = snapshot.feedback.length
+          ? await this.embedTexts(snapshot.feedback.map((f) => f.request))
+          : [];
+        cacheFeedbackVectors(feedbackVecs);
       }
-      texts.push(...feedback.map((f) => f.request));
-      vectors = active.length ? await this.embedTexts(texts) : await this.embedTexts([req]);
-      if (mode === "hybrid" && !vectors) {
-        // Hybrid requested but embeddings failed: fall through to lexical via rank().
+      const queryAndFeedback = queryVec && feedbackVecs ? [...queryVec, ...feedbackVecs] : queryVec;
+      const ready = agents.every((agent) => stored[agent.agent_id]?.document);
+      if (queryAndFeedback && ready) {
+        vectors = queryAndFeedback;
+      } else {
+        const fallback = [req];
+        for (const agent of agents) {
+          fallback.push(document(agent));
+          fallback.push(...(agent.example_requests ?? []));
+        }
+        fallback.push(...snapshot.feedback.map((f) => f.request));
+        vectors = await this.embedTexts(fallback);
+        stored = {};
+      }
+      if (this.vectorizeEnabled && this.vectorize && vectors?.[0] && agents.length > 100) {
+        const semantic = await semanticCandidates(this.vectorize, vectors[0], 50);
+        if (semantic) {
+          const keep = new Set<string>([...(ftsHits ?? []), ...semantic]);
+          agents = agents.filter((agent) => keep.has(agent.agent_id));
+        }
       }
     }
     return rank({
       agents,
       request: req,
       vectors,
-      feedback,
+      feedback: snapshot.feedback,
       health,
       now: this.now(),
       mode: mode === "hybrid" && !vectors ? "auto" : mode,
       staleDays: this.staleDaysValue,
+      stored: Object.keys(stored).length ? stored : null,
+      ftsHits,
     });
   }
 

@@ -82,13 +82,20 @@ def embed(texts: list[str], store: Any = None) -> list[list[float]] | None:
     found: dict[str, list[float]] = {}
     missing: list[str] = []
     cached = store.cached_embeddings(MODEL_NAME, hashes) if store is not None else {}
+    persist: dict[str, list[float]] = {}
     for h in hashes:
         if h in cached:
             found[h] = cached[h]
         elif h in _memory:
             found[h] = _memory[h]
+            persist[h] = _memory[h]
         elif h not in missing:
             missing.append(h)
+    if store is not None and persist:
+        try:
+            store.save_embeddings(MODEL_NAME, persist)
+        except Exception:
+            pass
     if missing:
         lookup = {}
         for h, t in zip(hashes, texts):
