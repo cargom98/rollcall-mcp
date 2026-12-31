@@ -2,7 +2,7 @@
 
 rollcall is a local inventory for AI bots. Each bot connects over MCP stdio, registers its purpose and the access it says it has, and keeps that record current. The owner approves new bots and reviews the fleet. Every connection starts a separate process; all processes share one SQLite database.
 
-Version 0.6.0. Runs on Linux with Python 3.11 or later.
+Version 0.7.0. Runs on Linux with Python 3.11 or later.
 
 ## Choose how to run rollcall
 

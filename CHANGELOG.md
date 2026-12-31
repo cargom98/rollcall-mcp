@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-31)
 
 ### Added
 - Token hygiene on the local server and the Cloudflare Worker: `bot_token_last_used_at` is recorded when a bot token authenticates a call. The Worker writes last-used at most about once an hour per token.
